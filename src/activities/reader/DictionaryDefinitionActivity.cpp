@@ -13,9 +13,20 @@
 #include "MappedInputManager.h"
 #include "components/UITheme.h"
 #include "fontIds.h"
+#include "util/HtmlToPlainText.h"
 
 namespace {
 constexpr size_t MAX_WRAPPED_DEFINITION_LINES = 180;
+}
+
+DictionaryDefinitionActivity::DictionaryDefinitionActivity(GfxRenderer& renderer, MappedInputManager& mappedInput,
+                                                           std::string headword, std::string definition,
+                                                           const bool htmlDefinition)
+    : DictionaryDefinitionActivity(renderer, mappedInput, nullptr, std::move(headword),
+                                   htmlDefinition ? htmlToPlainText(definition, '\0') : std::move(definition),
+                                   /*truncated=*/false, UI_12_FONT_ID, UI_12_FONT_ID, /*marginLeft=*/0,
+                                   /*marginTop=*/0, /*renderPageBackground=*/false) {
+  textOnly = true;
 }
 
 void DictionaryDefinitionActivity::onEnter() {

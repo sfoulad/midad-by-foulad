@@ -29,16 +29,15 @@ TEST(ExtractFouladBookId, UnrelatedPrefixIsRejected) {
 TEST(ExtractFouladBookId, EmptyStringIsRejected) { EXPECT_EQ(FouladOpdsHooks::extractFouladBookId(""), ""); }
 
 TEST(AcquisitionExtension, XtchMapsToXtchExtension) {
-  EXPECT_EQ(FouladOpdsHooks::acquisitionExtension("application/x-xtch"), ".xtch");
+  EXPECT_STREQ(FouladOpdsHooks::acquisitionExtension(OpdsBookFormat::XTCH), ".xtch");
 }
 
 TEST(AcquisitionExtension, XtcMapsToXtcExtension) {
-  EXPECT_EQ(FouladOpdsHooks::acquisitionExtension("application/x-xtc"), ".xtc");
+  EXPECT_STREQ(FouladOpdsHooks::acquisitionExtension(OpdsBookFormat::XTC), ".xtc");
 }
 
-TEST(AcquisitionExtension, AnythingElseDefaultsToEpub) {
-  EXPECT_EQ(FouladOpdsHooks::acquisitionExtension("application/epub+zip"), ".epub");
-  EXPECT_EQ(FouladOpdsHooks::acquisitionExtension(""), ".epub");
+TEST(AcquisitionExtension, EpubMapsToEpubExtension) {
+  EXPECT_STREQ(FouladOpdsHooks::acquisitionExtension(OpdsBookFormat::EPUB), ".epub");
 }
 
 TEST(ShouldPollDeviceTracking, FiresWhenBrowsingFouladAndIntervalElapsed) {

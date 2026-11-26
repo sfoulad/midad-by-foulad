@@ -2,6 +2,7 @@
 
 #include <GfxRenderer.h>
 
+#include <algorithm>
 #include <cassert>
 
 #include "MappedInputManager.h"
@@ -55,18 +56,39 @@ void UiTabListActivity::onRowAction(const fui::ActionEvent& event) {
 }
 
 void UiTabListActivity::moveRingTo(const int ringIndex) {
+#if FREEINK_CAP_TOUCH
+  closeSwipeDelete();
+#endif
   activeNav().requestSelection(ringIndex);
   requestUpdate();
 }
 
 void UiTabListActivity::navigateButtons() {
+  if (mappedInput.wasPressed(MappedInputManager::Button::NavNext) ||
+      mappedInput.wasPressed(MappedInputManager::Button::NavPrevious)) {
+    navigationStartedOnTabs = ringPos() == 0;
+  }
   // Buttons walk the tab band (index 0) plus the rows (1..listCount).
   const int ringSize = listCount() + 1;
-  buttonNavigator.onNextRelease([this, ringSize] { moveRingTo(ButtonNavigator::nextIndex(ringPos(), ringSize)); });
-  buttonNavigator.onPreviousRelease(
+  buttonNavigator.onNextPress([this, ringSize] { moveRingTo(ButtonNavigator::nextIndex(ringPos(), ringSize)); });
+  buttonNavigator.onPreviousPress(
       [this, ringSize] { moveRingTo(ButtonNavigator::previousIndex(ringPos(), ringSize)); });
-  buttonNavigator.onNextContinuous([this] { stepTab(1); });
-  buttonNavigator.onPreviousContinuous([this] { stepTab(-1); });
+  buttonNavigator.onNextContinuous([this] {
+    if (navigationStartedOnTabs) {
+      activeNav().selected = 0;
+    } else if (ringPos() == 0 && listCount() > 0) {
+      activeNav().selected = 1;
+    }
+    stepTab(1);
+  });
+  buttonNavigator.onPreviousContinuous([this] {
+    if (navigationStartedOnTabs) {
+      activeNav().selected = 0;
+    } else if (ringPos() == 0 && listCount() > 0) {
+      activeNav().selected = 1;
+    }
+    stepTab(-1);
+  });
 }
 
 void UiTabListActivity::syncTabListViewport(UiScreen& screen, fui::ListProps& props) {
@@ -161,22 +183,22 @@ void UiTabListActivity::buildTabBar(UiScreen& screen) {
   tabStyles.active = tabStyles.selected;
   tabProps.tabStyles = tabStyles;
   const fui::Rect tabRect = screen.takeTop(tabBand);
+  const fui::Rect& contentTabRect = tabRect;  // content-width band (no full-bleed chrome)
   // Focused band wash is the Lyra treatment; legacy RoundedRaff keeps the
   // band plain in both states.
   if (tabsFocused && !metrics.tabPillFullSlot) {
     screen.target().fill(tabRect, fui::Paint::dither(fui::Color::LightGray));
   }
-  // The band chrome (wash, divider) spans the full screen width, but the tab
-  // slots keep the content side padding so the outer pills never touch the
-  // bezel. The divider is drawn here rather than by tabBar(), which would
-  // inset it along with the slots; the slot band is shortened by the same 1px
-  // so pill geometry is unchanged.
+  // Leave space on both sides of the tab labels and selection highlights.
+  // Draw the line below the tabs across the full background width.
+  const auto divider = static_cast<int16_t>(std::max(1, metrics.headerUnderlineSize));
   const auto side = static_cast<int16_t>(metrics.contentSidePadding);
-  const fui::Rect slotsRect{static_cast<int16_t>(tabRect.x + side), tabRect.y,
-                            static_cast<int16_t>(tabRect.width - 2 * side), static_cast<int16_t>(tabRect.height - 1)};
+  const fui::Rect slotsRect{static_cast<int16_t>(contentTabRect.x + side), tabRect.y,
+                            static_cast<int16_t>(contentTabRect.width - 2 * side),
+                            static_cast<int16_t>(tabRect.height - divider)};
   tabProps.divider = false;
   fui::tabBar(screen.frame(), slotsRect, tabProps);
-  screen.target().fill(fui::Rect{tabRect.x, static_cast<int16_t>(tabRect.bottom() - 1), tabRect.width, 1},
+  screen.target().fill(fui::Rect{tabRect.x, static_cast<int16_t>(tabRect.bottom() - divider), tabRect.width, divider},
                        fui::Paint::solid(fui::Color::Black));
   screen.spacer(static_cast<int16_t>(metrics.verticalSpacing));
 }

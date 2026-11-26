@@ -9,6 +9,8 @@ target_include_directories(SettingsEnumLabelsTest PRIVATE
   ${CMAKE_CURRENT_SOURCE_DIR}/stubs
   ${REPO_ROOT}/src
   ${REPO_ROOT}/lib/Epub
+  ${REPO_ROOT}/lib/BlePageTurner/include
+  ${REPO_ROOT}/freeink-sdk/libs/network/BleKeyboardHost/include
 )
 
 target_link_libraries(SettingsEnumLabelsTest PRIVATE

@@ -1,5 +1,7 @@
 #include "EpubReaderMenuActivity.h"
 
+#include <BlePageTurner.h>
+
 #include <FontCacheManager.h>
 #include <GfxRenderer.h>
 #include <HalFrontlight.h>
@@ -11,6 +13,8 @@
 #include <utility>
 
 #include "ArabicFontSystem.h"
+#include "ClippingStore.h"
+#include "ReaderLineSpacing.h"
 #include "CrossPointSettings.h"
 #include "DictionaryStore.h"
 #include "FouladEbooksConfig.h"
@@ -29,8 +33,8 @@ namespace {
 
 constexpr StrId kSizeLabels[CrossPointSettings::FONT_SIZE_COUNT] = {StrId::STR_SMALL, StrId::STR_MEDIUM,
                                                                     StrId::STR_LARGE, StrId::STR_X_LARGE};
-constexpr StrId kSpacingLabels[CrossPointSettings::LINE_COMPRESSION_COUNT] = {StrId::STR_TIGHT, StrId::STR_NORMAL,
-                                                                              StrId::STR_WIDE};
+// The seven percent-of-font-size options, labelled the same as in Settings.
+constexpr const StrId (&kSpacingLabels)[CrossPointSettings::LINE_COMPRESSION_COUNT] = LINE_SPACING_IDS;
 constexpr StrId kAlignLabels[CrossPointSettings::PARAGRAPH_ALIGNMENT_COUNT] = {
     StrId::STR_JUSTIFY, StrId::STR_ALIGN_LEFT, StrId::STR_CENTER, StrId::STR_ALIGN_RIGHT, StrId::STR_BOOK_S_STYLE};
 // Selectable built-in Arabic families for the per-book override picker: (label,
@@ -122,7 +126,7 @@ std::vector<EpubReaderMenuActivity::MenuItem> EpubReaderMenuActivity::buildReadi
   std::vector<MenuItem> items;
   // Every row this can push, including the four conditional ones -- a short reserve here
   // means a reallocate-copy-free on a heap the reader has already loaded a book onto.
-  items.reserve(13);
+  items.reserve(15);
   // First, ahead of even the dictionary: cross-device sync is pressed every time
   // someone picks the book up after reading elsewhere, which is often. Shown only
   // when there is an account AND this book carries a catalog id -- the same
@@ -151,6 +155,10 @@ std::vector<EpubReaderMenuActivity::MenuItem> EpubReaderMenuActivity::buildReadi
   }
   items.push_back({MenuAction::SELECT_CHAPTER, StrId::STR_SELECT_CHAPTER});
   items.push_back({MenuAction::TOGGLE_BOOKMARK, StrId::STR_TOGGLE_BOOKMARK});
+  items.push_back({MenuAction::SAVE_CLIPPING, StrId::STR_SAVE_CLIPPING});
+  if (CLIPPINGS.hasClippings()) {
+    items.push_back({MenuAction::VIEW_CLIPPINGS, StrId::STR_VIEW_CLIPPINGS});
+  }
   if (hasBookmarks) {
     items.push_back({MenuAction::BOOKMARKS, StrId::STR_BOOKMARKS});
   }
@@ -167,6 +175,9 @@ std::vector<EpubReaderMenuActivity::MenuItem> EpubReaderMenuActivity::buildReadi
   if (Frontlight.present()) {
     items.push_back({MenuAction::FRONTLIGHT, StrId::STR_FRONTLIGHT});
   }
+  if (bleturner::status().compiledIn && SETTINGS.ble.peerAddr[0] != '\0') {
+    items.push_back({MenuAction::BLUETOOTH, StrId::STR_BT_PAGE_TURNER});
+  }
   items.push_back({MenuAction::ROTATE_SCREEN, StrId::STR_ORIENTATION});
   // Appended last rather than slotted in among the reading settings above: those have a
   // settled order people reach for by position, and pushing them all down one row to make
@@ -182,7 +193,7 @@ std::vector<EpubReaderMenuActivity::MenuItem> EpubReaderMenuActivity::buildReadi
 std::vector<EpubReaderMenuActivity::MenuItem> EpubReaderMenuActivity::buildSettingsItems(
     const bool hasFootnotes) const {
   std::vector<MenuItem> items;
-  items.reserve(9);
+  items.reserve(10);
   if (hasFootnotes) {
     items.push_back({MenuAction::FOOTNOTES, StrId::STR_FOOTNOTES});
   }
@@ -211,6 +222,15 @@ std::vector<EpubReaderMenuActivity::MenuItem> EpubReaderMenuActivity::buildSetti
 // same gates buildReadingItems()/buildSettingsItems() use -- the touch path
 // must not reach fewer features than the button path. Static: the panel builds
 // its rows without constructing this activity.
+void EpubReaderMenuActivity::toggleBluetooth() {
+  SETTINGS.ble.enabled = SETTINGS.ble.enabled ? 0 : 1;
+  if (!SETTINGS.ble.enabled) bleturner::switchOff();
+  SETTINGS.saveToFile();
+  // Enabling waits for the main-loop lifecycle's reader heap gates, then says in the status bar
+  // whether a remote linked.
+  if (SETTINGS.ble.enabled) bleturner::requestConnect();
+}
+
 void EpubReaderMenuActivity::buildMenuItems(std::vector<MenuItem>& items, const bool hasFootnotes,
                                             const bool hasBookmarks) {
   items.clear();
@@ -223,10 +243,17 @@ void EpubReaderMenuActivity::buildMenuItems(std::vector<MenuItem>& items, const 
     items.push_back({MenuAction::BOOKMARKS, StrId::STR_BOOKMARKS});
   }
   items.push_back({MenuAction::TOGGLE_BOOKMARK, StrId::STR_TOGGLE_BOOKMARK});
+  items.push_back({MenuAction::SAVE_CLIPPING, StrId::STR_SAVE_CLIPPING});
+  if (CLIPPINGS.hasClippings()) {
+    items.push_back({MenuAction::VIEW_CLIPPINGS, StrId::STR_VIEW_CLIPPINGS});
+  }
   items.push_back({MenuAction::TEXT_SETTINGS, StrId::STR_TEXT_SETTINGS});
   items.push_back({MenuAction::NIGHT_MODE, StrId::STR_NIGHT_MODE});
   if (Frontlight.present()) {
     items.push_back({MenuAction::FRONTLIGHT, StrId::STR_FRONTLIGHT});
+  }
+  if (bleturner::status().compiledIn && SETTINGS.ble.peerAddr[0] != '\0') {
+    items.push_back({MenuAction::BLUETOOTH, StrId::STR_BT_PAGE_TURNER});
   }
   // LOOKUP_WORD rather than a generic dictionary action: the reader dispatches
   // the lookup on this one. Offered only once a dictionary is installed, or the
@@ -343,6 +370,8 @@ std::string EpubReaderMenuActivity::valueLabel(const MenuAction action) const {
       return I18N.get(SETTINGS.screenInverted ? StrId::STR_STATE_ON : StrId::STR_STATE_OFF);
     case MenuAction::FRONTLIGHT:
       return I18N.get(Frontlight.isOn() ? StrId::STR_STATE_ON : StrId::STR_STATE_OFF);
+    case MenuAction::BLUETOOTH:
+      return I18N.get(SETTINGS.ble.enabled ? StrId::STR_STATE_ON : StrId::STR_STATE_OFF);
     case MenuAction::POMODORO: {
       // The row doubles as the session's readout, so the value column says what pressing
       // it will do AND where the session is: "Start Session" when idle, the live
@@ -595,6 +624,10 @@ void EpubReaderMenuActivity::handleListConfirm() {
     case MenuAction::NIGHT_MODE:
       SETTINGS.screenInverted = SETTINGS.screenInverted == 0 ? 1 : 0;
       SETTINGS.saveToFile();
+      requestUpdate();
+      return;
+    case MenuAction::BLUETOOTH:
+      toggleBluetooth();
       requestUpdate();
       return;
     case MenuAction::FRONTLIGHT: {

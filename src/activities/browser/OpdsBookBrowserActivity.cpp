@@ -7,7 +7,8 @@
 #include <HalStorage.h>
 #include <I18n.h>
 #include <Logging.h>
-#include <OpdsStream.h>
+#include <Memory.h>
+#include <OpdsFeedParser.h>
 #include <ScriptDetector.h>
 #include <WiFi.h>
 
@@ -54,7 +55,7 @@ constexpr int LIST_ROW_VERTICAL_PADDING = 6;
 // Navigation entries WITHOUT art stay text rows on purpose: that is the Prev/Next page
 // strip and any plain category link, none of which are things to show a cell for.
 bool isGridItem(const OpdsEntry& entry) {
-  return entry.type == OpdsEntryType::BOOK || (entry.type == OpdsEntryType::NAVIGATION && !entry.coverUrl.empty());
+  return entry.type == OpdsEntryType::BOOK || (entry.type == OpdsEntryType::NAVIGATION && !entry.coverHref.empty());
 }
 
 int moveHorizontalInGrid(const int currentIndex, const int totalItems, const bool moveRight) {
@@ -662,7 +663,7 @@ void OpdsBookBrowserActivity::drawGridCell(const GridLayout& layout, const int p
   }
 
   bool drawn = false;
-  if (!entry.coverUrl.empty()) {
+  if (!entry.coverHref.empty()) {
     const std::string coverPath = getOpdsCoverCachePath(entry.id, layout.coverWidth, layout.coverHeight);
     // No exists() probe before opening: on FAT each path lookup is a linear scan of a
     // directory that accumulates one file per cover ever fetched, and openFileForRead
@@ -790,8 +791,8 @@ OpdsBookBrowserActivity::GridLayout OpdsBookBrowserActivity::computeGridLayout()
 
 // Cover work is the largest transient allocation a catalogue walk makes: an HTTP
 // download plus a JPEG/PNG decode, repeated once per book on every grid page. The
-// feed itself is not the pressure -- OpdsParserStream parses it as it arrives and
-// only title/author/id text is ever retained (OpdsParser.cpp:227) -- but the covers
+// feed itself is not the pressure -- OpdsFeedParser parses it as it arrives and
+// only title/author/id text is ever retained (the SDK OpdsParser bounds every field) -- but the covers
 // land on a heap that a long walk has already fragmented. Crash 28 walked to page 2
 // of 57 with the floor sinking 41,448 -> 37,072 bytes and aborted there.
 //
@@ -842,7 +843,7 @@ void OpdsBookBrowserActivity::loadGridPageCovers(const GridLayout& layout, const
   bool needsFetch = false;
   for (int i = pageStart; i < pageEnd; i++) {
     const auto& entry = entries[layout.bookStart + i];
-    if (entry.coverUrl.empty()) continue;
+    if (entry.coverHref.empty()) continue;
     if (!Storage.exists(getOpdsCoverCachePath(entry.id, layout.coverWidth, layout.coverHeight).c_str())) {
       needsFetch = true;
       break;
@@ -861,7 +862,7 @@ void OpdsBookBrowserActivity::loadGridPageCovers(const GridLayout& layout, const
   // the placeholder icon), so without this there's no way to diagnose a real device
   // report after the fact -- e.g. confirming whether cover/download links are still
   // https:// even after the main feed was switched to http:// (see FouladEbooksConfig.h).
-  // OpdsCoverCache already LOG_ERRs the failing coverUrl into the ring buffer; this just
+  // OpdsCoverCache already LOG_ERRs the failing coverHref into the ring buffer; this just
   // makes sure that ring buffer actually reaches an SD file the user can retrieve, the
   // same way a feed fetch failure already does via saveOpdsDiagnosticLog().
   int coverFailures = 0;
@@ -875,7 +876,7 @@ void OpdsBookBrowserActivity::loadGridPageCovers(const GridLayout& layout, const
 
   for (int i = pageStart; i < pageEnd; i++) {
     const auto& entry = entries[layout.bookStart + i];
-    if (!entry.coverUrl.empty() &&
+    if (!entry.coverHref.empty() &&
         !Storage.exists(getOpdsCoverCachePath(entry.id, layout.coverWidth, layout.coverHeight).c_str())) {
       if (!showingLoading) {
         showingLoading = true;
@@ -887,7 +888,7 @@ void OpdsBookBrowserActivity::loadGridPageCovers(const GridLayout& layout, const
       // (its cover resolves in two tiers, so naming the media type would cost a query
       // per entry) -- in which case the /cover/eink route still identifies it.
       const bool coverIsPng =
-          entry.coverType.find("png") != std::string::npos || entry.coverUrl.find("/cover/eink") != std::string::npos;
+          entry.coverPng || entry.coverHref.find("/cover/eink") != std::string::npos;
       if (!hasHeapForCoverWork(coverIsPng)) {
         // Stop for this page rather than skipping one and trying the next: heap this
         // low does not recover within a loop, and each further attempt is another
@@ -920,7 +921,7 @@ void OpdsBookBrowserActivity::fetchFeed(const std::string& path) {
 
   // Free the PREVIOUS feed before fetching and parsing the next one.
   //
-  // `entries = std::move(*parser).getEntries()` below only destroys the old vector at
+  // `entries = parser->takeEntries()` below only destroys the old vector at
   // the assignment, i.e. after the parser has already built the whole new one -- so the
   // peak is old entries + parser + new entries, every level down. On an X3 that showed
   // as MaxAlloc falling 38,900 -> 26,612 -> 13,300 -> 10,228 across just three feeds
@@ -964,7 +965,7 @@ void OpdsBookBrowserActivity::fetchFeed(const std::string& path) {
   // Each attempt gets its own fresh OpdsParser -- reusing one across a failed attempt would
   // leave it permanently in its post-failure error state (clear() doesn't reset that).
   constexpr int MAX_FETCH_ATTEMPTS = 3;
-  std::unique_ptr<OpdsParser> parser;
+  std::unique_ptr<OpdsFeedParser> parser;
   bool fetchOk = false;
   bool authFailed = false;
   for (int attempt = 1; attempt <= MAX_FETCH_ATTEMPTS && !fetchOk; attempt++) {
@@ -972,9 +973,16 @@ void OpdsBookBrowserActivity::fetchFeed(const std::string& path) {
       LOG_DBG("OPDS", "Retrying feed fetch (attempt %d/%d): %s", attempt, MAX_FETCH_ATTEMPTS, url.c_str());
       delay(500);
     }
-    parser = std::make_unique<OpdsParser>();
-    OpdsParserStream stream{*parser};
-    fetchOk = HttpDownloader::fetchUrl(url, stream, server.username, server.password);
+    parser = makeUniqueNoThrow<OpdsFeedParser>();
+    if (!parser) {
+      saveHeapGuardLog("OOM: feed parser (%u bytes)", static_cast<unsigned>(sizeof(OpdsFeedParser)));
+      break;
+    }
+    // OpdsFeedParser sniffs the body: Atom (OPDS 1.x) or JSON (OPDS 2.0).
+    OpdsFeedParser* const sink = parser.get();
+    fetchOk = HttpDownloader::fetchUrl(
+        url, [sink](const uint8_t* data, const size_t len) { return sink->write(data, len) == len; },
+        server.username, server.password);
     if (!fetchOk) {
       const auto failure = HttpDownloader::getLastFailure();
       if (failure.stage == HttpDownloader::FailStage::STATUS && failure.detail == 401) {
@@ -1041,7 +1049,7 @@ void OpdsBookBrowserActivity::fetchFeed(const std::string& path) {
     return;
   }
 
-  if (!*parser) {
+  if (!parser || parser->error()) {
     saveOpdsDiagnosticLog("Parse failed: " + url);
     state = BrowserState::ERROR;
     errorMessage = tr(STR_PARSE_FEED_FAILED);
@@ -1055,7 +1063,7 @@ void OpdsBookBrowserActivity::fetchFeed(const std::string& path) {
   // question, so News does not offer it.
   feedNextUrl = parser->getNextPageUrl();
   feedPrevUrl = parser->getPrevPageUrl();
-  entries = std::move(*parser).getEntries();
+  entries = parser->takeEntries();
   LOG_INF("OPDS", "feed loaded: entries=%u maxalloc=%u free=%u", static_cast<unsigned>(entries.size()),
           static_cast<unsigned>(ESP.getMaxAllocHeap()), static_cast<unsigned>(ESP.getFreeHeap()));
 
@@ -1209,11 +1217,11 @@ uint32_t OpdsBookBrowserActivity::releaseWorkingMemoryForDownload() {
 void OpdsBookBrowserActivity::downloadBook(const OpdsEntry& bookRef) {
   // Owned copy FIRST: bookRef points into `entries`, which the release below frees.
   // One entry is the minimum the rest of this function needs (href, title, author,
-  // acquisitionType, coverUrl, coverType, and the whole entry for tagFouladBookId).
+  // format, coverHref, coverPng, and the whole entry for tagFouladBookId).
   const OpdsEntry book = bookRef;
   // Extension/folder/replace policy is Foulad eBooks catalog-specific (XTC-only
   // books, News' own folder and replace-not-accumulate rule) -- see FouladOpdsHooks.h.
-  const std::string extension = FouladOpdsHooks::acquisitionExtension(book.acquisitionType);
+  const char* const extension = FouladOpdsHooks::acquisitionExtension(book.format);
   const std::string filename =
       std::string("/") + StringUtils::sanitizeFilename((book.author.empty() ? "" : book.author + " - ") + book.title) +
       extension;
@@ -1279,16 +1287,16 @@ void OpdsBookBrowserActivity::downloadBook(const OpdsEntry& bookRef) {
     // embedded cover art -- common for Foulad eBooks. Best-effort; a missing cover
     // just falls back to the placeholder as before. Only EPUBs have the external
     // cover fallback in generateThumbBmp(); XTC covers come from the file itself.
-    if (!book.coverUrl.empty() && FsHelpers::hasEpubExtension(filename)) {
+    if (!book.coverHref.empty() && FsHelpers::hasEpubExtension(filename)) {
       Epub epub(filename, "/.crosspoint");
       Storage.mkdir(epub.getCachePath().c_str());
       // Mirror OpdsCoverCache's own format dispatch: the catalog serves either JPEG
       // or PNG covers, and saving/decoding under the wrong assumed format silently
       // fails the later thumbnail conversion, leaving the cover blank.
-      const bool isPng = book.coverType.find("png") != std::string::npos;
-      if (HttpDownloader::downloadToFile(book.coverUrl, epub.getExternalCoverPath(isPng), nullptr, nullptr,
+      const bool isPng = book.coverPng;
+      if (HttpDownloader::downloadToFile(book.coverHref, epub.getExternalCoverPath(isPng), nullptr, nullptr,
                                          server.username, server.password) != HttpDownloader::OK) {
-        LOG_DBG("OPDS", "External cover download failed (non-fatal): %s", book.coverUrl.c_str());
+        LOG_DBG("OPDS", "External cover download failed (non-fatal): %s", book.coverHref.c_str());
       }
     }
     FouladOpdsHooks::tagFouladBookId(filename, book, server);

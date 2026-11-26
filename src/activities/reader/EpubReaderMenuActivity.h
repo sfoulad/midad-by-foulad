@@ -56,7 +56,10 @@ class EpubReaderMenuActivity final : public Activity {
     // buildMenuItems() for the toolbar's More panel, which filters it out again
     // (Text has its own tool). The drawer edits the text settings in place
     // instead, through the FONT_* / TEXT_ALIGN rows above.
-    TEXT_SETTINGS
+    TEXT_SETTINGS,
+    SAVE_CLIPPING,
+    VIEW_CLIPPINGS,
+    BLUETOOTH,
   };
 
   // Row list for the toolbar reader menu's More panel (see ReaderToolbarUi):
@@ -67,8 +70,10 @@ class EpubReaderMenuActivity final : public Activity {
     MenuAction action;
     StrId labelId;
   };
-  static constexpr size_t MAX_MENU_ITEMS = 20;
+  static constexpr size_t MAX_MENU_ITEMS = 23;
   static void buildMenuItems(std::vector<MenuItem>& items, bool hasFootnotes, bool hasBookmarks);
+  // Bluetooth page turner on/off (only offered once a remote is paired).
+  static void toggleBluetooth();
 
   // `epub` is non-owning: the reader keeps the Epub alive for the whole time
   // this (child) activity exists. Used for the in-drawer TOC list.

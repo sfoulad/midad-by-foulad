@@ -1,9 +1,13 @@
 #pragma once
 #include <ArduinoJson.h>
+#include <HttpHeader.h>
 #include <PersistableStore.h>
 
+#include <array>
 #include <string>
 #include <vector>
+
+#include "network/HttpDownloader.h"
 
 struct OpdsServer {
   std::string name;
@@ -19,6 +23,15 @@ struct OpdsServer {
   // is not reliably distinguishable from a password by inspection.
   // Absent from older opds.json files, where it correctly defaults to false.
   bool isDeviceToken = false;
+
+  // Extra headers sent with every request to this server (e.g. a Cloudflare
+  // Access service token). Fixed-size to avoid vector growth on the settings
+  // edit path; an empty name marks an unused slot.
+  static constexpr size_t MAX_CUSTOM_HEADERS = 2;
+  std::array<HttpHeader, MAX_CUSTOM_HEADERS> customHeaders;
+
+  // Headers with a non-empty name, ready to hand to HttpDownloader.
+  std::vector<HttpDownloader::Header> activeCustomHeaders() const;
 };
 
 /**

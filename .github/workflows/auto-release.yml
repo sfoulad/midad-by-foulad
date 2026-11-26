@@ -195,7 +195,7 @@ jobs:
           NEXT: ${{ steps.version.outputs.next }}
           SHORT_SHA: ${{ steps.version.outputs.short_sha }}
         run: |
-          asset="crosspoint-${NEXT}-rc+${SHORT_SHA}-x3-x4.bin"
+          asset="midad-${NEXT}-rc+${SHORT_SHA}-x3-x4.bin"
           cp ".pio/build/gh_release_rc/firmware.bin" ".pio/build/gh_release_rc/${asset}"
           echo "RC_ASSET=${asset}" >> "$GITHUB_ENV"
 

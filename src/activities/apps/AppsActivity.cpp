@@ -9,6 +9,7 @@
 #include <memory>
 
 #include "AppsGridLayout.h"
+#include "CrossPointSettings.h"
 #include "MappedInputManager.h"
 #include "MidadAppSettings.h"
 #include "QuranBook.h"
@@ -96,6 +97,14 @@ const std::vector<AppsActivity::AppEntry>& AppsActivity::entries() {
       // the screen starts BLE; leaving it stops BLE. Nothing to auto-enable on first
       // tap the way a normal app's opt-in does.
       {AppId::MidadBle, StrId::STR_MIDAD_BLE, MidadBleIcon, nullptr, nullptr},
+      // SD-card plugins (catalogs, downloads, web tools). Backed by the global
+      // Settings -> Connectivity -> Plugins opt-in, so opening it here is the
+      // same opt-in every other tile uses.
+      {AppId::Plugins, StrId::STR_PLUGINS, PluginsIcon, [] { return SETTINGS.pluginsEnabled; },
+       [](uint8_t v) {
+         SETTINGS.pluginsEnabled = v;
+         SETTINGS.saveToFile();
+       }},
   };
   return kEntries;
 }
@@ -155,6 +164,10 @@ bool AppsActivity::launch(const AppEntry& entry) {
       return true;
     case AppId::Gym:
       startActivityForResult(std::make_unique<GymActivity>(renderer, mappedInput), [](const ActivityResult&) {});
+      return true;
+    case AppId::Plugins:
+      // OPDS stays on Home's eBooks slot, so the plugin screen shows no OPDS row.
+      activityManager.goToPlugins(false);
       return true;
     case AppId::MidadBle:
       // Opens the pairing screen -- BLE-R2 correction 2. Does not itself touch BLE;

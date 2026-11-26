@@ -5,6 +5,7 @@
 #include <I18n.h>
 #include <Logging.h>
 #include <Memory.h>
+#include <TrustedTime.h>
 #include <WiFi.h>
 #include <esp_sntp.h>
 #include <esp_wifi.h>
@@ -23,11 +24,15 @@
 #include "SilentRestart.h"
 #include "activities/ActivityManager.h"
 #include "activities/network/WifiSelectionActivity.h"
+#include "clippings/ClippingSync.h"
 #include "components/UITheme.h"
 #include "components/UiAppHelpers.h"  // list icons for the compare rows
 #include "fontIds.h"
 #include "util/DebugLog.h"
 #include "util/RollingSdLog.h"
+#include "network/WifiPowerSaveGuard.h"
+#include "util/PluginEvents.h"
+#include "util/PluginHttp.h"
 
 namespace fui = freeink::ui;
 
@@ -74,7 +79,8 @@ void syncTimeWithNTP() {
 
 KOReaderSyncActivity::KOReaderSyncActivity(GfxRenderer& renderer, MappedInputManager& mappedInput,
                                            const std::string& epubPath, CrossPointPosition localPosition,
-                                           SavedProgressPosition localKoPos, std::string localChapterName)
+                                           SavedProgressPosition localKoPos, std::string localChapterName,
+                                           const bool pluginEventsOnly)
     : Activity("KOReaderSync", renderer, mappedInput),
       UiAppHost(renderer),
       epubPath(epubPath),
@@ -82,7 +88,8 @@ KOReaderSyncActivity::KOReaderSyncActivity(GfxRenderer& renderer, MappedInputMan
       localPosition(localPosition),
       remoteProgress{},
       remotePosition{},
-      localProgress(std::move(localKoPos)) {}
+      localProgress(std::move(localKoPos)),
+      pluginEventsOnly(pluginEventsOnly) {}
 
 void KOReaderSyncActivity::ensureEpubLoaded() {
   if (!epub) {
@@ -172,6 +179,18 @@ void KOReaderSyncActivity::onWifiSelectionComplete(const bool success) {
   // time -- there is usually nothing queued once the manual Sync flow is what
   // got the radio up in the first place.
   FouladDeviceTracking::flushPendingKOReaderSync();
+  if (pluginEventsOnly) {
+    {
+      RenderLock lock(*this);
+      state = SYNCING;
+      statusMessage = tr(STR_SYNC_PROGRESS);
+    }
+    requestUpdate(true);
+
+    pluginevents::drain(&renderer);
+    completeAlreadySynced();
+    return;
+  }
 
   {
     RenderLock lock(*this);
@@ -193,6 +212,7 @@ void KOReaderSyncActivity::onWifiSelectionComplete(const bool success) {
 }
 
 void KOReaderSyncActivity::performSync() {
+  WifiPowerSaveGuard psGuard;
   // Calculate document hash based on user's preferred method
   const DocumentMatchMethod primaryMethod = KOREADER_STORE.getMatchMethod();
   documentHash = KOReaderDocumentId::calculateForMatchMethod(epubPath, primaryMethod);
@@ -208,6 +228,31 @@ void KOReaderSyncActivity::performSync() {
   const std::string primaryHash = documentHash;
 
   LOG_DBG("KOSync", "Document hash (%s): %s", matchMethodName(primaryMethod), documentHash.c_str());
+
+  if (KOREADER_STORE.getSyncClippings()) {
+    {
+      RenderLock lock(*this);
+      statusMessage = tr(STR_SYNCING_CLIPPINGS);
+    }
+    requestUpdateAndWait();
+    bool clippingsSynced;
+    {
+#if defined(CONFIG_IDF_TARGET_ESP32C3) && CONFIG_IDF_TARGET_ESP32C3
+      RenderLock lock;
+      GfxRenderer::FrameBufferLoan loan(renderer);
+#endif
+      clippingsSynced = clippingSync::run(epubPath, documentHash);
+    }
+    if (!clippingsSynced) {
+      {
+        RenderLock lock(*this);
+        state = SYNC_FAILED;
+        statusMessage = tr(STR_CLIPPING_SYNC_FAILED);
+      }
+      requestUpdate(true);
+      return;
+    }
+  }
 
   {
     RenderLock lock(*this);
@@ -369,9 +414,9 @@ void KOReaderSyncActivity::performUpload() {
   progress.progress = localProgress.xpath;
   progress.percentage = localProgress.percentage;
 
-  // Rich CrossPoint position for crosspoint-sync servers (lossless
-  // CrossPoint<->CrossPoint sync); plain kosync servers ignore the extra field.
-  {
+  // Rich position for server profiles that explicitly support the CrossPoint extension.
+  // The HTTP client enforces the same boundary before serializing the extension.
+  if (KOREADER_STORE.supportsRichProgress()) {
     KOReaderRichPosition pos;
     const float pct = localProgress.percentage < 0.0f   ? 0.0f
                       : localProgress.percentage > 1.0f ? 1.0f
@@ -414,8 +459,12 @@ void KOReaderSyncActivity::onEnter() {
   Activity::onEnter();
   ReaderUtils::applyOrientation(renderer, SETTINGS.orientation);
 
-  // Check for credentials first
-  if (!KOREADER_STORE.hasCredentials()) {
+  resetUi();
+  app.on(ACTION_ROW, &KOReaderSyncActivity::onResultRow, this);
+  app.setScreen(&KOReaderSyncActivity::resultScreen, this);
+
+  // Check for credentials first (plugin-events-only mode needs none).
+  if (!pluginEventsOnly && !KOREADER_STORE.hasCredentials()) {
     state = NO_CREDENTIALS;
     requestUpdate();
     return;
@@ -626,10 +675,9 @@ void KOReaderSyncActivity::buildResultScreen(UiScreen& screen) {
 void KOReaderSyncActivity::render(RenderLock&&) {
   renderer.clearScreen();
 
-  auto metrics = UITheme::getInstance().getMetrics();
   Rect screen = UITheme::getInstance().getScreenSafeArea(renderer, true, false);
 
-  GUI.drawHeader(renderer, Rect{screen.x, screen.y + metrics.topPadding, screen.width, metrics.headerHeight},
+  GUI.drawHeader(renderer, UITheme::getInstance().getHeaderRect(renderer, true, false),
                  state == SHOWING_RESULT ? tr(STR_PROGRESS_FOUND) : tr(STR_KOREADER_SYNC));
 
   int top = screen.y + screen.height / 2 - 40;

@@ -60,7 +60,11 @@ inline constexpr StrId kArabicFontSize[] = {StrId::STR_SMALL, StrId::STR_MEDIUM,
 static_assert(std::size(kArabicFontSize) == CrossPointSettings::FONT_SIZE_COUNT,
               "arabicFontSize labels must cover every FONT_SIZE value");
 
-inline constexpr StrId kLineSpacing[] = {StrId::STR_TIGHT, StrId::STR_NORMAL, StrId::STR_WIDE, StrId::STR_EXTRA_WIDE};
+// Percent of font size, in persisted order (same labels as ReaderLineSpacing.h).
+inline constexpr StrId kLineSpacing[] = {
+    StrId::STR_SPACING_0_PERCENT,       StrId::STR_SPACING_PLUS_10_PERCENT, StrId::STR_SPACING_PLUS_20_PERCENT_DEFAULT,
+    StrId::STR_SPACING_PLUS_30_PERCENT, StrId::STR_SPACING_PLUS_45_PERCENT, StrId::STR_SPACING_PLUS_60_PERCENT,
+    StrId::STR_SPACING_PLUS_75_PERCENT};
 static_assert(std::size(kLineSpacing) == CrossPointSettings::LINE_COMPRESSION_COUNT,
               "lineSpacing labels must cover every LINE_COMPRESSION value");
 
@@ -80,7 +84,7 @@ static_assert(std::size(kOrientation) == CrossPointSettings::ORIENTATION_COUNT,
               "orientation labels must cover every ORIENTATION value");
 
 inline constexpr StrId kImageRendering[] = {StrId::STR_IMAGES_DISPLAY, StrId::STR_IMAGES_PLACEHOLDER,
-                                            StrId::STR_IMAGES_SUPPRESS};
+                                            StrId::STR_IMAGES_SUPPRESS, StrId::STR_IMAGES_DISPLAY_BW};
 static_assert(std::size(kImageRendering) == CrossPointSettings::IMAGE_RENDERING_COUNT,
               "imageRendering labels must cover every IMAGE_RENDERING value");
 
@@ -89,15 +93,20 @@ static_assert(std::size(kReaderMenuStyle) == CrossPointSettings::READER_MENU_STY
               "readerMenuStyle labels must cover every READER_MENU_STYLE value");
 
 // --- Controls ---
-inline constexpr StrId kSideButtonLayout[] = {StrId::STR_PREV_NEXT, StrId::STR_NEXT_PREV, StrId::STR_DISABLED};
+inline constexpr StrId kSideButtonLayout[] = {StrId::STR_PREV_NEXT, StrId::STR_NEXT_PREV, StrId::STR_DISABLED,
+                                              StrId::STR_NEXT_NEXT, StrId::STR_PREV_PREV};
 static_assert(std::size(kSideButtonLayout) == CrossPointSettings::SIDE_BUTTON_LAYOUT_COUNT,
               "sideButtonLayout labels must cover every SIDE_BUTTON_LAYOUT value");
 
-// Swipe (2) is the default on touch boards; ReaderUtils.h consumes all four.
-inline constexpr StrId kTouchReaderControls[] = {StrId::STR_STATE_OFF, StrId::STR_STATE_TAP, StrId::STR_STATE_SWIPE,
-                                                 StrId::STR_STATE_INVERTED_TAP};
+// Master switch; the per-direction tap/swipe choice is kPageTurnGesture below.
+inline constexpr StrId kTouchReaderControls[] = {StrId::STR_STATE_OFF, StrId::STR_STATE_ON};
 static_assert(std::size(kTouchReaderControls) == CrossPointSettings::TOUCH_READER_CONTROLS_COUNT,
               "touchReaderControls labels must cover every TOUCH_READER_CONTROLS value");
+
+inline constexpr StrId kPageTurnGesture[] = {StrId::STR_TAP_AND_SWIPE, StrId::STR_TAP_ONLY, StrId::STR_SWIPE_ONLY,
+                                             StrId::STR_INVERTED_TAP, StrId::STR_DISABLED};
+static_assert(std::size(kPageTurnGesture) == CrossPointSettings::PAGE_TURN_GESTURE_COUNT,
+              "page-turn gesture labels must cover every PAGE_TURN_GESTURE value");
 
 inline constexpr StrId kShowReaderMenu[] = {StrId::STR_STATE_OFF, StrId::STR_STATE_TAP, StrId::STR_STATE_SWIPE_UP};
 static_assert(std::size(kShowReaderMenu) == CrossPointSettings::SHOW_READER_MENU_COUNT,
@@ -108,25 +117,8 @@ inline constexpr StrId kLongPressBehavior[] = {StrId::STR_LONG_PRESS_BEHAVIOR_OF
 static_assert(std::size(kLongPressBehavior) == CrossPointSettings::LONG_PRESS_BUTTON_BEHAVIOR_COUNT,
               "longPressButtonBehavior labels must cover every LONG_PRESS_BUTTON_BEHAVIOR value");
 
-// LP_MENU_READER_MENU (4) is last because the reader menu is only offered on
-// home-key boards, where the key's long press keeps the menu reachable --
-// buildLongPressMenuValues() in SettingsList.h trims exactly that final entry
-// elsewhere, so the shorter list is still a prefix of the full one and no
-// stored value changes meaning.
-inline constexpr StrId kLongPressMenu[] = {StrId::STR_KOSYNC, StrId::STR_DISABLED, StrId::STR_BOOKMARK_OPTION,
-                                           StrId::STR_DICTIONARY, StrId::STR_READER_MENU};
-static_assert(std::size(kLongPressMenu) == CrossPointSettings::LONG_PRESS_MENU_FUNCTION_COUNT,
-              "longPressMenuFunction labels must cover every LONG_PRESS_MENU_FUNCTION value");
-inline constexpr std::size_t kLongPressMenuNoHomeKeyCount = std::size(kLongPressMenu) - 1;
-
-// PWR_CONFIRM (5) is last for the same prefix reason as kLongPressMenu: it is
-// only offered on touch boards (#if FREEINK_CAP_TOUCH in SettingsList.h),
-// where the power button is the only Confirm available.
-inline constexpr StrId kShortPwrBtn[] = {StrId::STR_IGNORE,        StrId::STR_SLEEP,     StrId::STR_PAGE_TURN,
-                                         StrId::STR_FORCE_REFRESH, StrId::STR_FOOTNOTES, StrId::STR_CONFIRM};
-static_assert(std::size(kShortPwrBtn) == CrossPointSettings::SHORT_PWRBTN_COUNT,
-              "shortPwrBtn labels must cover every SHORT_PWRBTN value");
-inline constexpr std::size_t kShortPwrBtnNoTouchCount = std::size(kShortPwrBtn) - 1;
+// Long-press menu and short power button labels are built in SettingsList.h:
+// their display order depends on the board, so they map display index to value.
 
 inline constexpr StrId kTiltPageTurn[] = {StrId::STR_STATE_OFF, StrId::STR_NORMAL, StrId::STR_INVERTED};
 static_assert(std::size(kTiltPageTurn) == CrossPointSettings::TILT_PAGE_TURN_COUNT,

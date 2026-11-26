@@ -5,10 +5,11 @@
 #include <HalGPIO.h>
 #include <HalTiltSensor.h>
 #include <Logging.h>
-#ifndef SIMULATOR
-#include <components/bars/tap-zones.h>
-#endif
 
+#include <cctype>
+#include <string_view>
+
+#include "HapticFeedback.h"
 #include "MappedInputManager.h"
 #include "activities/ActivityManager.h"
 
@@ -20,12 +21,22 @@ constexpr unsigned long SKIP_HOLD_MS = 700;
 constexpr unsigned long BOOKMARK_HOLD_MS = 400;
 constexpr unsigned long BOOKMARK_MESSAGE_DURATION_MS = 2500;
 
-#ifndef SIMULATOR
-enum ReaderTouchAction : freeink::ui::ActionId {
-  READER_TOUCH_PREV = 1,
-  READER_TOUCH_NEXT = 3,
-};
-#endif
+inline bool gestureAllowsSwipe(const uint8_t gesture) {
+  return gesture == CrossPointSettings::TAP_AND_SWIPE || gesture == CrossPointSettings::SWIPE_ONLY;
+}
+
+inline bool gestureAllowsTap(const uint8_t gesture) {
+  return gesture == CrossPointSettings::TAP_AND_SWIPE || gesture == CrossPointSettings::TAP_ONLY ||
+         gesture == CrossPointSettings::INVERTED_TAP;
+}
+
+inline bool isRtlBookLanguage(std::string_view tag) {
+  if (tag.size() < 2 || (tag.size() > 2 && tag[2] != '-' && tag[2] != '_')) return false;
+  const auto first = std::tolower(static_cast<unsigned char>(tag[0]));
+  const auto second = std::tolower(static_cast<unsigned char>(tag[1]));
+  return (first == 'h' && second == 'e') || (first == 'i' && second == 'w') || (first == 'a' && second == 'r') ||
+         (first == 'f' && second == 'a');
+}
 
 inline void applyOrientation(GfxRenderer& renderer, const uint8_t orientation) {
   switch (orientation) {
@@ -59,8 +70,6 @@ inline PageTurnResult detectPageTurn(const MappedInputManager& input) {
   const bool swapFront = input.isNavDirectionSwapped();
   const auto prevButton = swapFront ? MappedInputManager::Button::Right : MappedInputManager::Button::Left;
   const auto nextButton = swapFront ? MappedInputManager::Button::Left : MappedInputManager::Button::Right;
-  // Long-press skips pages when longPressButtonBehavior is on; the merge kept
-  // the call sites but not this helper, which the convergence RC introduced.
   const auto pageButtonTriggered = [&](const MappedInputManager::Button button) {
     if (usePress) return input.wasPressed(button);
     return input.wasLongPressed(button, SKIP_HOLD_MS) || input.wasReleased(button);
@@ -72,7 +81,8 @@ inline PageTurnResult detectPageTurn(const MappedInputManager& input) {
   // hold/double-click window has closed. A raw release edge fires on every hold.
   const bool powerTurn =
       SETTINGS.shortPwrBtn == CrossPointSettings::SHORT_PWRBTN::PAGE_TURN && input.wasShortPowerClick();
-  const bool next = tiltNext || pageButtonTriggered(MappedInputManager::Button::PageForward) || powerTurn ||
+  const bool next = input.homeButtonAction() == HomeButtonAction::NextPage || tiltNext ||
+                    pageButtonTriggered(MappedInputManager::Button::PageForward) || powerTurn ||
                     pageButtonTriggered(nextButton);
   return {prev, next, tiltPrev || tiltNext};
 }
@@ -83,21 +93,26 @@ struct TouchPageTurn {
   unsigned long heldMs;
 };
 
-inline TouchPageTurn detectTouchPageTurn(const GfxRenderer& renderer, const MappedInputManager& input) {
+inline TouchPageTurn detectTouchPageTurn(const GfxRenderer& renderer, const MappedInputManager& input,
+                                         const bool rtlBook = false) {
   TouchPageTurn result{false, false, 0};
   if (!SETTINGS.touchReaderControls || !input.hasTouch()) {
     return result;
   }
 
-  if (SETTINGS.touchReaderControls == CrossPointSettings::TOUCH_READER_SWIPE) {
-    // Horizontal swipes turn pages; taps remain free for the centered reader-menu
-    // zone. A slow swipe never becomes a long-press chapter skip.
-    const auto dir = input.wasSwipe();
-    if (dir == MappedInputManager::SwipeDir::Left) {
-      result.next = true;
-    } else if (dir == MappedInputManager::SwipeDir::Right) {
-      result.prev = true;
-    }
+  // A slow swipe never becomes a long-press chapter skip.
+  const auto dir = input.wasSwipe();
+  if (dir != MappedInputManager::SwipeDir::None) {
+    result.next = dir == (rtlBook ? MappedInputManager::SwipeDir::Right : MappedInputManager::SwipeDir::Left) &&
+                  gestureAllowsSwipe(SETTINGS.pageTurnGesture);
+    result.prev = dir == (rtlBook ? MappedInputManager::SwipeDir::Left : MappedInputManager::SwipeDir::Right) &&
+                  gestureAllowsSwipe(SETTINGS.previousPageGesture);
+    return result;
+  }
+
+  const bool nextTaps = gestureAllowsTap(SETTINGS.pageTurnGesture);
+  const bool prevTaps = gestureAllowsTap(SETTINGS.previousPageGesture);
+  if (!nextTaps && !prevTaps) {
     return result;
   }
 
@@ -107,44 +122,34 @@ inline TouchPageTurn detectTouchPageTurn(const GfxRenderer& renderer, const Mapp
     return result;
   }
 
-  // Unreachable on the simulator: input.hasTouch() is always false there, so
-  // the early return above already exits before this point. Compiled out
-  // anyway since FreeInkUI's TapZone/Rect have no simulator build.
-#ifndef SIMULATOR
-  const int16_t width = static_cast<int16_t>(renderer.getScreenWidth());
-  const int16_t height = static_cast<int16_t>(renderer.getScreenHeight());
-  // Outer thirds only: the center column contains the reader-menu tap target
-  // (isTouchMenuTap below), so it must not double as a page turn.
-  const int16_t zoneWidth = width / 3;
-  const bool inverted = SETTINGS.touchReaderControls == CrossPointSettings::TOUCH_READER_INVERTED_TAP;
-  const freeink::ui::TapZone zones[] = {
-      {freeink::ui::Rect{0, 0, zoneWidth, height}, inverted ? READER_TOUCH_NEXT : READER_TOUCH_PREV},
-      {freeink::ui::Rect{static_cast<int16_t>(width - zoneWidth), 0, zoneWidth, height},
-       inverted ? READER_TOUCH_PREV : READER_TOUCH_NEXT},
-  };
-
-  for (const auto& zone : zones) {
-    if (!zone.enabled || !zone.rect.contains(static_cast<int16_t>(x), static_cast<int16_t>(y))) continue;
-    result.prev = zone.action == READER_TOUCH_PREV;
-    result.next = zone.action == READER_TOUCH_NEXT;
-    break;
+  const int width = renderer.getScreenWidth();
+  const int height = renderer.getScreenHeight();
+  // The centered reader-menu tap target (isTouchMenuTap below) keeps priority
+  // over the page-turn zones.
+  if (SETTINGS.showReaderMenu == CrossPointSettings::READER_MENU_TAP && x >= width / 3 && x < width - width / 3 &&
+      y >= height / 3 && y < height - height / 3) {
+    return result;
   }
+
+  // Give the whole page to the sole tap-enabled direction. When both accept
+  // taps, split at the left third. RTL books and Inverted Tap each reverse
+  // the shared zones.
+  const bool inverted = (SETTINGS.pageTurnGesture == CrossPointSettings::INVERTED_TAP ||
+                         SETTINGS.previousPageGesture == CrossPointSettings::INVERTED_TAP) != rtlBook;
+  const bool nextZone = inverted ? x < (width * 2) / 3 : x >= width / 3;
+  result.next = nextTaps && (!prevTaps || nextZone);
+  result.prev = prevTaps && (!nextTaps || !nextZone);
   result.heldMs = gpio.lastTouchHeldMs();
-#endif
   return result;
 }
 
 // Tap in the center third of the screen: the tap path into the reader menu on
-// every touch board. The page-turn tap zones are the outer horizontal thirds,
-// so the centered rectangle remains free in tap mode. The opt-out is only
-// surfaced on home-key boards (SettingsList), where the menu stays reachable
-// through the key's long-press function.
+// every touch board. detectTouchPageTurn() excludes this centered rectangle,
+// so it remains free in tap mode. The Off/Swipe Up
+// alternatives are only surfaced on home-key boards (SettingsList), where the
+// menu stays reachable through the key's long-press function.
 inline bool isTouchMenuTap(const GfxRenderer& renderer, const MappedInputManager& input) {
   if (!input.hasTouch()) return false;
-  // Upstream renamed this in the 1.6.22 sync: tapForReaderMenu -> showReaderMenu,
-  // widened from a 0/1 toggle to off / centre-tap / bottom-edge-swipe. 0 and 1 kept
-  // their old meaning, so this test is unchanged in behaviour; READER_MENU_TAP is
-  // still the default on the boards this path runs on.
   if (SETTINGS.showReaderMenu != CrossPointSettings::READER_MENU_TAP) return false;
   int x = 0;
   int y = 0;
@@ -156,31 +161,28 @@ inline bool isTouchMenuTap(const GfxRenderer& renderer, const MappedInputManager
   return x >= zoneWidth && x < width - zoneWidth && y >= zoneHeight && y < height - zoneHeight;
 }
 
-// Reader menu opens on the menu edge-swipe or a center-third tap. On home-key
-// boards a long press of the capacitive key runs the user-selected long-press
-// function instead (SETTINGS.longPressMenuFunction), not the menu.
-// With touch reader controls Off the reading surface ignores touch entirely,
-// menu included, so a stray brush of the screen can't open it; the menu stays
-// reachable via the Confirm button.
+// Reader menu opens on the menu edge-swipe or a center-third tap. Home-key
+// actions are configured separately from screen gestures.
+// Menu gestures honor showReaderMenu independently of touchReaderControls,
+// which only gates page-turn touch zones in detectTouchPageTurn().
 inline bool isTouchMenuGesture(const GfxRenderer& renderer, const MappedInputManager& input) {
-  if (!SETTINGS.touchReaderControls) return false;
-  return (input.hasTouch() && input.wasMenuGesture()) || isTouchMenuTap(renderer, input);
+  if (!input.hasTouch()) return false;
+  if (input.wasMenuGesture()) return true;
+  return isTouchMenuTap(renderer, input);
 }
 
-// async=true starts the panel waveform and returns so the caller can overlap
-// CPU work (the grayscale plane render) with the panel's refresh time. Async
-// callers must not touch the framebuffer until renderer.waitRefreshComplete()
-// and must rebuild the differential baseline before the next differential
-// update (the tiled-grayscale cleanup path already does this).
+// One helper, blocking or deferred: the async form starts the refresh and
+// returns so the caller can overlap CPU work with the panel's refresh time.
+// Async callers must not touch the framebuffer until
+// renderer.waitRefreshComplete() and must rebuild the differential baseline
+// before the next page turn (the tiled grayscale cleanup does).
 inline void displayWithRefreshCycle(const GfxRenderer& renderer, int& pagesUntilFullRefresh, bool async = false) {
   const auto mode = (pagesUntilFullRefresh <= 1) ? HalDisplay::HALF_REFRESH : HalDisplay::FAST_REFRESH;
   // forceCleanBaseOnHalf=false only on the periodic ghost-cleanup HALF: it's a
   // full-pixel scrub of the page already on screen, not a base-clearing
   // operation -- the forced resync it would otherwise trigger on X3 chains 2
   // extra panel waveform passes on top of this one (~3.4s vs ~800ms measured
-  // on-device) for no visual benefit here. See HalDisplay::displayBuffer's
-  // comment. The FAST branch keeps the default (true), matching every other
-  // existing call site.
+  // on-device) for no visual benefit here. See HalDisplay::displayBuffer.
   const bool forceCleanBaseOnHalf = mode != HalDisplay::HALF_REFRESH;
   if (async) {
     renderer.displayBufferAsync(mode, forceCleanBaseOnHalf);
@@ -268,7 +270,9 @@ inline bool handleBackNavigation(const MappedInputManager& mappedInput, Activity
     return false;
   }
 
-  if (!mappedInput.wasReleased(MappedInputManager::Button::Back)) return false;
+  const bool backTriggered = mappedInput.wasLongPressed(MappedInputManager::Button::Back, GO_BACK_OR_HOME_MS) ||
+                             mappedInput.wasReleased(MappedInputManager::Button::Back);
+  if (!backTriggered) return false;
 
   const bool longPress = mappedInput.getHeldTime() >= GO_BACK_OR_HOME_MS;
   if (longPress != SETTINGS.backShortToFileBrowser) {

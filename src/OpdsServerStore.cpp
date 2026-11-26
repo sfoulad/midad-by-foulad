@@ -19,6 +19,12 @@ void OpdsServerStore::toJson(JsonDocument& doc) const {
     // Only written when true, so existing files gain nothing and older firmware
     // reading this file just ignores the key.
     if (server.isDeviceToken) obj["is_device_token"] = true;
+    JsonArray headers = obj["headers"].to<JsonArray>();
+    for (const auto& header : server.customHeaders) {
+      JsonObject headerObj = headers.add<JsonObject>();
+      headerObj["name"] = header.name;
+      headerObj["value_obf"] = obfuscation::obfuscateToBase64(header.value);
+    }
   }
 }
 
@@ -40,6 +46,14 @@ bool OpdsServerStore::fromJson(JsonVariantConst doc) {
     // Absent on every file written before QR sign-in existed, which is exactly
     // right: those credentials are typed account passwords.
     server.isDeviceToken = obj["is_device_token"] | false;
+
+    size_t headerIndex = 0;
+    for (JsonObjectConst headerObj : obj["headers"].as<JsonArrayConst>()) {
+      if (headerIndex >= OpdsServer::MAX_CUSTOM_HEADERS) break;
+      server.customHeaders[headerIndex].name = headerObj["name"] | "";
+      server.customHeaders[headerIndex].value = obfuscation::deobfuscateFromBase64(headerObj["value_obf"] | "");
+      headerIndex++;
+    }
 
     // Normalise a stored Midad catalog URL to whatever the current constant is.
     //
@@ -144,4 +158,13 @@ const OpdsServer* OpdsServerStore::getServer(size_t index) const {
     return nullptr;
   }
   return &servers[index];
+}
+
+std::vector<HttpDownloader::Header> OpdsServer::activeCustomHeaders() const {
+  std::vector<HttpDownloader::Header> active;
+  active.reserve(MAX_CUSTOM_HEADERS);
+  for (const auto& header : customHeaders) {
+    if (!header.name.empty()) active.emplace_back(header.name, header.value);
+  }
+  return active;
 }

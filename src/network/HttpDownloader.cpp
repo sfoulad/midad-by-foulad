@@ -135,6 +135,24 @@ HttpDownloader::LastFailure gLastFailure;
 
 void setLastFailure(const HttpDownloader::FailStage stage, const int detail) { gLastFailure = {stage, detail}; }
 
+// Final HTTP status of the most recent GET (0 when no response arrived), and
+// whether that answer came from another origin than the request started at.
+// Read by the UI right after a failure (HttpDownloader::lastStatus()).
+int gLastStatus = 0;
+bool gLastRedirected = false;
+
+// Optional per-request additions for the wolfSSL GET path (FetchOptions and
+// per-server custom headers). Authorization and caller headers follow the same
+// rule as Basic credentials: starting origin only, never across a redirect.
+struct RequestExtras {
+  const std::string* bearer = nullptr;
+  const std::vector<HttpDownloader::Header>* headers = nullptr;
+  const std::string* accept = nullptr;
+  const std::string* acceptLanguage = nullptr;
+  // Stream a 401 body to the sink too: OPDS authentication documents are 401 bodies.
+  bool captureErrorBody = false;
+};
+
 #if defined(FREEINK_NET_WOLFSSL)
 // The client a HttpDownloader::KeepAliveScope holds open, or null when no scope is
 // active. File-scope for the same reason gLastFailure above is: one network task, no
@@ -198,8 +216,11 @@ struct WifiPowerSaveGuard {
 
 #if defined(FREEINK_NET_WOLFSSL)
 HttpDownloader::DownloadError runGetWolf(const std::string& startUrl, const std::string& username,
-                                         const std::string& password, Sink& sink) {
+                                         const std::string& password, Sink& sink,
+                                         const RequestExtras* extras = nullptr) {
   setLastFailure(HttpDownloader::FailStage::NONE, 0);
+  gLastStatus = 0;
+  gLastRedirected = false;
   WifiPowerSaveGuard psGuard;
 
   // One client for the whole request, redirect hops included -- and, inside a
@@ -268,16 +289,33 @@ HttpDownloader::DownloadError runGetWolf(const std::string& startUrl, const std:
     // not _authUser/_authPass (SecureHttpClient.h), so a credential set on an
     // earlier hop -- or, now that the client can be shared, on an earlier request --
     // would otherwise still be written into the next request's headers.
-    if (originGuard.credentialsAllowed() && !username.empty() && !password.empty()) {
+    const bool bearerAuth = extras && extras->bearer && !extras->bearer->empty();
+    if (originGuard.credentialsAllowed() && !bearerAuth && !username.empty() && !password.empty()) {
       http->setBasicAuth(username, password);
     } else {
       http->clearBasicAuth();
     }
+    if (extras) {
+      // begin() clears added headers, so these are re-sent per hop -- and like
+      // the Basic credentials above, Authorization and caller headers only while
+      // the chain is still on the origin they were configured for.
+      if (originGuard.credentialsAllowed()) {
+        if (bearerAuth) http->addHeader("Authorization", "Bearer " + *extras->bearer);
+        if (extras->headers) {
+          for (const auto& h : *extras->headers) http->addHeader(h.first, h.second);
+        }
+      }
+      if (extras->accept && !extras->accept->empty()) http->addHeader("Accept", *extras->accept);
+      if (extras->acceptLanguage && !extras->acceptLanguage->empty()) {
+        http->addHeader("Accept-Language", *extras->acceptLanguage);
+      }
+    }
 
     LOG_DBG("HTTP", "wolfSSL GET: %s", url.c_str());
     const int status = http->GET(
-        [http, &sink](const uint8_t* data, size_t len) {
-          if (http->getStatus() != 200) return true;
+        [http, &sink, extras](const uint8_t* data, size_t len) {
+          const int st = http->getStatus();
+          if (st != 200 && !(extras && extras->captureErrorBody && st == 401)) return true;
           if (sink.total == 0 && http->hasContentLength()) sink.total = http->getContentLength();
           if (!sink.write(data, len)) return false;
           sink.downloaded += len;
@@ -323,6 +361,8 @@ HttpDownloader::DownloadError runGetWolf(const std::string& startUrl, const std:
       originGuard.onHop(url);
       continue;
     }
+    gLastStatus = status;
+    gLastRedirected = originGuard.leftStartOrigin();
     if (status != 200) {
       LOG_ERR("HTTP", "wolfSSL unexpected status: %d", status);
       setLastFailure(HttpDownloader::FailStage::STATUS, status);
@@ -1756,20 +1796,41 @@ HttpDownloader::DownloadError runDownloadRangedVerified(const std::string& url, 
 }
 
 HttpDownloader::DownloadError runGetSecure(const std::string& url, const std::string& username,
-                                           const std::string& password, Sink& sink) {
+                                           const std::string& password, Sink& sink,
+                                           const RequestExtras* extras = nullptr) {
 #if defined(FREEINK_NET_WOLFSSL)
   // Every Midad Core request -- feed, cover, download -- runs verified, anchored
   // at GTS Root R4. Host-gated, not path-gated: covers live outside /opds
   // (/library/items/:id/cover, /store/books/:id/cover) and must not fall through
-  // to the unverified path because of their path prefix.
+  // to the unverified path because of their path prefix. Core speaks Basic /
+  // device-token auth only, so RequestExtras (bearer, custom headers) never
+  // apply to it.
   if (isFouladEbooksUrl(url)) {
     return runGetVerified(url, username, password, sink, core_ca::kMidadCoreCaGtsRootR4);
   }
-  return runGetWolf(url, username, password, sink);
+  return runGetWolf(url, username, password, sink, extras);
 #else
+  (void)extras;
   return runGet(url, username, password, sink);
 #endif
 }
+
+#if defined(FREEINK_NET_WOLFSSL)
+// Shared setup for the upstream-API POSTs below (postForm, postToFile). Same TLS
+// posture as runGetWolf's plain catalog GETs.
+void applyCommonClientSetup(freeink::SecureHttpClient& http) {
+  http.setTimeout(HTTP_TIMEOUT_MS);
+  http.setInsecure();
+  http.setFollowRedirects(0);
+  // setUserAgent replaces SecureHttpClient's built-in UA; addHeader would
+  // append a second User-Agent header, which strict servers reject.
+  http.setUserAgent("CrossPoint-ESP32-" CROSSPOINT_VERSION);
+}
+#endif
+
+// postForm response cap: token responses are small JSON; a misbehaving server
+// must not balloon the heap.
+constexpr size_t MAX_FORM_RESPONSE_BYTES = 4096;
 }  // namespace
 
 HttpDownloader::LastFailure HttpDownloader::getLastFailure() { return gLastFailure; }
@@ -1797,12 +1858,18 @@ HttpDownloader::KeepAliveScope::~KeepAliveScope() {
 #endif
 }
 
+int HttpDownloader::lastStatus() { return gLastStatus; }
+
+bool HttpDownloader::lastAnswerRedirected() { return gLastRedirected; }
+
 bool HttpDownloader::fetchUrl(const std::string& url, Stream& outContent, const std::string& username,
-                              const std::string& password) {
+                              const std::string& password, const std::vector<Header>& headers) {
   LOG_DBG("HTTP", "Fetching: %s", url.c_str());
   Sink sink;
   sink.write = [&outContent](const uint8_t* data, size_t len) { return outContent.write(data, len) == len; };
-  return runGetSecure(url, username, password, sink) == OK;
+  RequestExtras extras;
+  extras.headers = &headers;
+  return runGetSecure(url, username, password, sink, &extras) == OK;
 }
 
 bool HttpDownloader::fetchUrl(const std::string& url, std::string& outContent, const std::string& username,
@@ -1818,11 +1885,148 @@ bool HttpDownloader::fetchUrl(const std::string& url, std::string& outContent, c
 }
 
 bool HttpDownloader::fetchUrl(const std::string& url, const DataCallback& onData, const std::string& username,
-                              const std::string& password) {
+                              const std::string& password, const std::vector<Header>& headers) {
   LOG_DBG("HTTP", "Fetching: %s", url.c_str());
   Sink sink;
   sink.write = onData;
-  return runGetSecure(url, username, password, sink) == OK;
+  RequestExtras extras;
+  extras.headers = &headers;
+  return runGetSecure(url, username, password, sink, &extras) == OK;
+}
+
+bool HttpDownloader::fetchUrl(const std::string& url, const DataCallback& onData, const FetchOptions& options) {
+  LOG_DBG("HTTP", "Fetching (options): %s", url.c_str());
+  Sink sink;
+  sink.write = onData;
+  RequestExtras extras;
+  extras.bearer = &options.bearer;
+  extras.headers = &options.headers;
+  extras.accept = &options.accept;
+  extras.acceptLanguage = &options.acceptLanguage;
+  extras.captureErrorBody = options.captureErrorBody;
+  const DownloadError result = runGetSecure(url, options.username, options.password, sink, &extras);
+  if (options.statusOut) *options.statusOut = gLastStatus;
+  return result == OK;
+}
+
+bool HttpDownloader::postForm(const std::string& url, const std::string& formBody, std::string& outResponse,
+                              int* statusOut) {
+  outResponse.clear();
+  if (statusOut) *statusOut = 0;
+#if defined(FREEINK_NET_WOLFSSL)
+  WifiPowerSaveGuard psGuard;
+  auto http = makeUniqueNoThrow<freeink::SecureHttpClient>();
+  if (!http) {
+    LOG_ERR("HTTP", "OOM: form POST client");
+    return false;
+  }
+  if (!http->begin(url)) {
+    LOG_ERR("HTTP", "bad URL: %s", url.c_str());
+    return false;
+  }
+  applyCommonClientSetup(*http);
+  http->addHeader("Content-Type", "application/x-www-form-urlencoded");
+  LOG_DBG("HTTP", "wolfSSL POST: %s", url.c_str());
+  const int status = http->sendRequest("POST", reinterpret_cast<const uint8_t*>(formBody.data()), formBody.size(),
+                                       [&outResponse](const uint8_t* data, size_t len) {
+                                         const size_t room = MAX_FORM_RESPONSE_BYTES -
+                                                             std::min(outResponse.size(), MAX_FORM_RESPONSE_BYTES);
+                                         outResponse.append(reinterpret_cast<const char*>(data), std::min(len, room));
+                                         return true;
+                                       });
+  if (statusOut) *statusOut = status > 0 ? status : 0;
+  return status >= 200 && status < 300;
+#else
+  (void)url;
+  (void)formBody;
+  LOG_ERR("HTTP", "form POST needs the wolfSSL stack");
+  return false;
+#endif
+}
+
+HttpDownloader::DownloadError HttpDownloader::postToFile(const std::string& url, const std::string& body,
+                                                         const std::string& contentType, const std::string& destPath,
+                                                         ProgressCallback progress, const bool* cancelFlag) {
+#if defined(FREEINK_NET_WOLFSSL)
+  LOG_DBG("HTTP", "POST download: %s -> %s", url.c_str(), destPath.c_str());
+  WifiPowerSaveGuard psGuard;
+
+  const std::string partPath = destPath + ".part";
+  Storage.remove(partPath.c_str());
+  HalFile file;
+  if (!Storage.openFileForWrite("HTTP", partPath.c_str(), file)) {
+    LOG_ERR("HTTP", "Failed to open file for writing");
+    return FILE_ERROR;
+  }
+
+  auto http = makeUniqueNoThrow<freeink::SecureHttpClient>();
+  if (!http) {
+    LOG_ERR("HTTP", "OOM: POST download client");
+    return HTTP_ERROR;
+  }
+  if (!http->begin(url)) {
+    LOG_ERR("HTTP", "bad URL: %s", url.c_str());
+    return HTTP_ERROR;
+  }
+  applyCommonClientSetup(*http);
+  http->addHeader("Content-Type", contentType);
+
+  size_t downloaded = 0;
+  bool writeFailed = false;
+  freeink::SecureHttpClient* const client = http.get();
+  const int status = client->sendRequest(
+      "POST", reinterpret_cast<const uint8_t*>(body.data()), body.size(),
+      [&](const uint8_t* data, size_t len) {
+        const int st = client->getStatus();
+        if (st < 200 || st >= 300) return true;  // drain the error body
+        if (file.write(data, len) != len) {
+          writeFailed = true;
+          return false;
+        }
+        downloaded += len;
+        if (progress && client->hasContentLength()) progress(downloaded, client->getContentLength());
+        return true;
+      },
+      [cancelFlag] { return cancelFlag && *cancelFlag; });
+  // Close before any remove() on the same path.
+  if (file.isOpen()) file.close();
+
+  DownloadError result = OK;
+  if (client->aborted()) {
+    result = ABORTED;
+  } else if (writeFailed) {
+    result = FILE_ERROR;
+  } else if (status < 200 || status >= 300) {
+    LOG_ERR("HTTP", "POST failed: status %d: %s", status, url.c_str());
+    result = HTTP_ERROR;
+  } else if (downloaded == 0) {
+    LOG_ERR("HTTP", "no data received");
+    result = HTTP_ERROR;
+  } else if (client->hasContentLength() && downloaded != client->getContentLength()) {
+    LOG_ERR("HTTP", "POST response incomplete: %zu of %zu bytes", downloaded, (size_t)client->getContentLength());
+    result = HTTP_ERROR;
+  }
+  if (result != OK) {
+    Storage.remove(partPath.c_str());
+    return result;
+  }
+  if (!Storage.replaceFile(partPath.c_str(), destPath.c_str())) {
+    LOG_ERR("HTTP", "Failed to move download into place: %s", destPath.c_str());
+    Storage.remove(partPath.c_str());
+    return FILE_ERROR;
+  }
+  LOG_DBG("HTTP", "Downloaded %zu bytes", downloaded);
+  return OK;
+#else
+  (void)url;
+  (void)body;
+  (void)contentType;
+  (void)destPath;
+  (void)progress;
+  (void)cancelFlag;
+  LOG_ERR("HTTP", "POST download needs the wolfSSL stack");
+  return HTTP_ERROR;
+#endif
 }
 
 bool HttpDownloader::fetchUrlPinned(const std::string& url, const DataCallback& onData, const char* anchorsPem) {
@@ -1873,7 +2077,8 @@ bool HttpDownloader::fetchUrl(const std::string& url, const DataCallback& onData
 
 HttpDownloader::DownloadError HttpDownloader::downloadToFile(const std::string& url, const std::string& destPath,
                                                              ProgressCallback progress, const bool* cancelFlag,
-                                                             const std::string& username, const std::string& password) {
+                                                             const std::string& username, const std::string& password,
+                                                             const std::vector<Header>& headers) {
   LOG_DBG("HTTP", "Downloading: %s -> %s", url.c_str(), destPath.c_str());
 
 #if defined(FREEINK_NET_WOLFSSL)
@@ -1909,7 +2114,9 @@ HttpDownloader::DownloadError HttpDownloader::downloadToFile(const std::string& 
   sink.cancelFlag = cancelFlag;
   sink.write = [&file](const uint8_t* data, size_t len) { return file.write(data, len) == len; };
 
-  const DownloadError result = runGetSecure(url, username, password, sink);
+  RequestExtras extras;
+  extras.headers = &headers;
+  const DownloadError result = runGetSecure(url, username, password, sink, &extras);
   // Close before any remove() on the same path; DESTRUCTOR_CLOSES_FILE would
   // otherwise close only after the remove.
   file.close();

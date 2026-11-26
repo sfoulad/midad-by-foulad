@@ -373,6 +373,10 @@ void DictionaryWordSelectActivity::lookupSelectedWord() {
   const int wordIndex = rows[currentRow].wordIndices[currentWordInRow];
   const std::string query = words[wordIndex].lookupText.empty() ? DictionaryStore::cleanWord(words[wordIndex].text)
                                                                 : words[wordIndex].lookupText;
+  lookupQuery(query);
+}
+
+void DictionaryWordSelectActivity::lookupQuery(const std::string& query) {
   freeSelectionRegionCache();
   if (auto* fcm = renderer.getFontCacheManager()) {
     fcm->clearCache();
@@ -461,6 +465,12 @@ void DictionaryWordSelectActivity::lookupSelectedWord() {
 }
 
 void DictionaryWordSelectActivity::loop() {
+  if (!presetQuery.empty()) {
+    std::string query;
+    query.swap(presetQuery);  // one shot: a failed lookup leaves the picker usable
+    lookupQuery(DictionaryStore::cleanWord(query));
+    return;
+  }
   if (mappedInput.wasReleased(MappedInputManager::Button::Back)) {
     ActivityResult result;
     result.isCancelled = true;

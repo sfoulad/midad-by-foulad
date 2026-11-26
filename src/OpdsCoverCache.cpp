@@ -4,7 +4,7 @@
 #include <HalStorage.h>
 #include <JpegToBmpConverter.h>
 #include <Logging.h>
-#include <OpdsParser.h>
+#include <OpdsEntry.h>
 #include <PngToBmpConverter.h>
 
 #include <algorithm>
@@ -108,14 +108,14 @@ std::string getOpdsCoverCachePath(const std::string& entryId, int width, int hei
 
 bool ensureOpdsCoverCached(const OpdsEntry& entry, const std::string& username, const std::string& password, int width,
                            int height) {
-  if (entry.coverUrl.empty()) {
+  if (entry.coverHref.empty()) {
     return false;
   }
 
   // Route CLASS, computed once. Nothing below logs the URL itself: a cover href is
   // server-chosen and may carry signed query parameters, so only the classification
   // (derivative vs full-size original) is ever written to serial or to the SD log.
-  const bool einkRoute = entry.coverUrl.find("/cover/eink") != std::string::npos;
+  const bool einkRoute = entry.coverHref.find("/cover/eink") != std::string::npos;
 
   const std::string cachePath = getOpdsCoverCachePath(entry.id, width, height);
   if (Storage.exists(cachePath.c_str())) {
@@ -132,7 +132,7 @@ bool ensureOpdsCoverCached(const OpdsEntry& entry, const std::string& username, 
   // Downloaded once at a time (loadGridPageCovers walks covers sequentially),
   // so a single fixed temp filename is safe — no concurrent writers.
   const auto downloadResult =
-      HttpDownloader::downloadToFile(entry.coverUrl, TEMP_PATH, nullptr, nullptr, username, password);
+      HttpDownloader::downloadToFile(entry.coverHref, TEMP_PATH, nullptr, nullptr, username, password);
   if (downloadResult != HttpDownloader::OK) {
     LOG_ERR("OPDSCOVER", "Failed to download cover: route=%s", einkRoute ? "eink" : "full");
     return false;
@@ -146,7 +146,7 @@ bool ensureOpdsCoverCached(const OpdsEntry& entry, const std::string& username, 
     Storage.remove(TEMP_PATH);
     return false;
   }
-  const bool isPng = downloadedCoverIsPng(src, entry.coverType);
+  const bool isPng = downloadedCoverIsPng(src, entry.coverPng ? "image/png" : "");
   LOG_INF("OPDSCOVER", "cover route=%s bytes=%u fmt=%s free=%u largest=%u", einkRoute ? "eink" : "full",
           static_cast<unsigned>(src.fileSize()), isPng ? "png" : "jpeg", static_cast<unsigned>(ESP.getFreeHeap()),
           static_cast<unsigned>(ESP.getMaxAllocHeap()));

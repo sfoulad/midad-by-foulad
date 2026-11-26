@@ -62,6 +62,8 @@ struct SettingInfo {
   uint8_t CrossPointSettings::* valuePtr = nullptr;
   std::vector<StrId> enumValues;
   std::vector<std::string> enumStringValues;  // runtime alternative to StrId enumValues (for SD card fonts etc.)
+  // Label list for an Enum entry (the name upstream code reads it by).
+  const std::vector<StrId>& enumLabels() const { return enumValues; }
   SettingAction action = SettingAction::None;
 
   struct ValueRange {
@@ -74,7 +76,9 @@ struct SettingInfo {
   const char* key = nullptr;             // JSON API key (nullptr for ACTION types)
   StrId category = StrId::STR_NONE_OPT;  // Category for web UI grouping
   bool obfuscated = false;               // Save/load via base64 obfuscation (passwords)
-  bool inTextSettings = false;           // Surfaced in the Text Settings screen; hidden from the flat Reader list
+  bool inTextSettings = false;
+  bool webHidden = false;  // Persisted but not offered on the web settings page           // Surfaced in the Text
+                           // Settings screen; hidden from the flat Reader list
 
   // Direct char[] string fields (for settings stored in CrossPointSettings)
   size_t stringOffset = 0;
@@ -105,6 +109,11 @@ struct SettingInfo {
 
   SettingInfo& withTextSettings() {
     inTextSettings = true;
+    return *this;
+  }
+
+  SettingInfo& withWebHidden() {
+    webHidden = true;
     return *this;
   }
 

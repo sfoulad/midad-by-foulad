@@ -2,11 +2,17 @@
 
 #include <Arduino.h>
 #include <HeapTrace.h>
+#include <FontAlloc.h>  // PSRAM-preferring font allocator (fiFontMalloc/Free)
 #include <Logging.h>
 #include <Memory.h>
 #include <Utf8.h>
 
 #include <cstdlib>
+
+// Decompressed-glyph page slots and the hot-group buffers are placed in PSRAM
+// when the board has it (fiFontMalloc), falling back to the internal heap
+// otherwise — so the built-in compressed fonts get the same lift as the SD and
+// vector paths. fiFontFree releases either region.
 
 FontDecompressor::~FontDecompressor() { deinit(); }
 
@@ -18,7 +24,7 @@ bool FontDecompressor::init() {
 void FontDecompressor::deinit() {
   freePageBuffer();
   freeHotGroup();
-  free(alignedOffsetTable);
+  fiFontFree(alignedOffsetTable);
   alignedOffsetTable = nullptr;
   alignedOffsetTableFont = nullptr;
   alignedOffsetTableSize = 0;
@@ -39,8 +45,8 @@ void FontDecompressor::clearCache() {
 
 void FontDecompressor::freePageBuffer() {
   for (uint8_t s = 0; s < pageSlotCount; s++) {
-    free(pageSlots[s].buffer);
-    free(pageSlots[s].glyphs);
+    fiFontFree(pageSlots[s].buffer);
+    fiFontFree(pageSlots[s].glyphs);
     pageSlots[s] = {};
   }
   pageSlotCount = 0;
@@ -55,12 +61,12 @@ void FontDecompressor::freeHotGroup() {
 #if defined(X3_HEAP_TRACE) && X3_HEAP_TRACE
   resetTraceBurst();
 #endif
-  free(hotGroup);
+  fiFontFree(hotGroup);
   hotGroup = nullptr;
   hotGroupCapacity = 0;
   hotGroupFont = nullptr;
   hotGroupIndex = UINT16_MAX;
-  free(hotGlyphBuf);
+  fiFontFree(hotGlyphBuf);
   hotGlyphBuf = nullptr;
   hotGlyphBufCapacity = 0;
 }
@@ -85,7 +91,7 @@ void* FontDecompressor::allocGuarded(const uint32_t bytes) {
 #endif
     return nullptr;
   }
-  void* p = malloc(bytes);
+  void* p = fiFontMalloc(bytes);
   if (!p) {
 #if defined(X3_HEAP_TRACE) && X3_HEAP_TRACE
     // TEMP diagnostic: one line per malloc that actually REACHED the allocator
@@ -110,7 +116,7 @@ bool FontDecompressor::ensureCapacity(uint8_t*& buf, uint32_t& capacity, uint32_
   if (allocFloor.suppresses(needed)) return false;
   // Grow-only, free-then-malloc: every caller fully rewrites the buffer after a grow, so the
   // old contents are dead -- freeing first gives the allocator its best shot on a tight heap.
-  free(buf);
+  fiFontFree(buf);
   buf = static_cast<uint8_t*>(allocGuarded(needed));  // owned by FontDecompressor, freed in freeHotGroup()
   capacity = buf ? needed : 0;
   return buf != nullptr;
@@ -189,7 +195,7 @@ bool FontDecompressor::ensureAlignedOffsetTable(const EpdFontData* fontData) {
   // above stays out of the trace.
   HEAP_TRACE_SCOPE("FDC.alignedOffsetTable");
 
-  free(alignedOffsetTable);
+  fiFontFree(alignedOffsetTable);
   alignedOffsetTable = nullptr;
   alignedOffsetTableFont = nullptr;
   alignedOffsetTableSize = 0;
@@ -215,7 +221,7 @@ bool FontDecompressor::ensureAlignedOffsetTable(const EpdFontData* fontData) {
     // Frequency-grouped: one running offset per group, single pass over all glyphs.
     auto perGroupOffset = makeUniqueNoThrow<uint32_t[]>(fontData->groupCount);
     if (!perGroupOffset) {
-      free(table);
+      fiFontFree(table);
       LOG_ERR("FDC", "OOM allocating %u-entry per-group offset tracker", fontData->groupCount);
       return false;
     }
@@ -535,8 +541,8 @@ int FontDecompressor::prewarmCache(const EpdFontData* fontData, const char* utf8
     if (stats.firstFailedAllocBytes == 0) {
       stats.firstFailedAllocBytes = (totalBytes > 0 && !slot.buffer) ? totalBytes : glyphCount * sizeof(PageGlyphEntry);
     }
-    free(slot.buffer);
-    free(slot.glyphs);
+    fiFontFree(slot.buffer);
+    fiFontFree(slot.glyphs);
     slot = {};
     return glyphCount;
   }
@@ -575,8 +581,8 @@ int FontDecompressor::prewarmCache(const EpdFontData* fontData, const char* utf8
     // anyway, so its (potentially tens of KB) buffer would sit there serving nothing
     // until the next clearCache() -- on the exact code path that just proved the heap
     // is short.
-    free(slot.buffer);
-    free(slot.glyphs);
+    fiFontFree(slot.buffer);
+    fiFontFree(slot.glyphs);
     slot = {};
     pageSlotCount--;
     return -1;
@@ -673,7 +679,7 @@ int FontDecompressor::prewarmCache(const EpdFontData* fontData, const char* utf8
     }
 
     if (!decompressGroup(fontData, groupIdx, tempBuf, group.uncompressedSize)) {
-      free(tempBuf);
+      fiFontFree(tempBuf);
       missed++;
       continue;
     }
@@ -690,7 +696,7 @@ int FontDecompressor::prewarmCache(const EpdFontData* fontData, const char* utf8
       writeOffset += glyph.dataLength;
     }
 
-    free(tempBuf);
+    fiFontFree(tempBuf);
   }
 
   LOG_DBG("FDC", "Prewarm: %u glyphs in %u bytes from %u groups (%d missed)", glyphCount, writeOffset, groupCount,

@@ -1,7 +1,9 @@
 #pragma once
 #include <ArduinoJson.h>
+#include <HttpHeader.h>
 #include <PersistableStore.h>
 
+#include <array>
 #include <cstdint>
 #include <optional>
 #include <string>
@@ -27,11 +29,22 @@ struct PendingKOReaderSync {
   uint16_t totalPages = 1;
   std::optional<uint16_t> paragraphIndex;
 };
+// Namespace-scope (not a class member) so it's usable as the std::array size
+// in KOReaderCredentialStore's own member declaration, which needs it before
+// the class's public section would otherwise declare it.
+constexpr size_t KOREADER_MAX_CUSTOM_HEADERS = 2;
 
 // How manual "Sync Progress" resolves differences after fetching remote progress.
 enum class KOReaderSyncBehavior : uint8_t {
   ASK_EVERY_TIME = 0,  // Preserve legacy behavior: always show Apply/Upload choices.
   SMART = 1,           // Auto-resolve simple cases using furthest progress.
+};
+
+// Protocol family/capability profile selected for the configured sync server.
+enum class KOReaderServerType : uint8_t {
+  CROSSPOINT = 0,  // CrossPoint protocol extensions, including rich position.
+  KOSYNC = 1,      // Strict standard KOSync payloads.
+  OTHER = 2,       // Compatible custom servers that accept CrossPoint-style extensions.
 };
 
 /**
@@ -47,9 +60,15 @@ class KOReaderCredentialStore : public PersistableStore<KOReaderCredentialStore>
   std::string password;
   std::string serverUrl;                                            // Custom sync server URL (empty = default)
   DocumentMatchMethod matchMethod = DocumentMatchMethod::FILENAME;  // Default to filename for compatibility
-  bool sendMetadata = false;                                        // Send document metadata with progress sync
-  KOReaderSyncBehavior syncBehavior = KOReaderSyncBehavior::SMART;  // Default to Smart for new configs
-  std::optional<PendingKOReaderSync> pendingSync;                   // Queued upload awaiting a reconnect; see above
+  bool sendMetadata = true;                                         // Send document metadata with progress sync
+  bool syncClippings = false;                                       // Opt-in crosspoint-sync extension
+  KOReaderSyncBehavior syncBehavior = KOReaderSyncBehavior::SMART;
+  KOReaderServerType serverType = KOReaderServerType::CROSSPOINT;
+  std::optional<PendingKOReaderSync> pendingSync;  // Queued upload awaiting a reconnect; see above
+
+  // Fixed-size to avoid vector growth on the settings edit path; an empty
+  // name marks an unused slot.
+  std::array<HttpHeader, KOREADER_MAX_CUSTOM_HEADERS> customHeaders;
 
   // Private constructor for singleton
   KOReaderCredentialStore() = default;
@@ -58,6 +77,8 @@ class KOReaderCredentialStore : public PersistableStore<KOReaderCredentialStore>
   friend class PersistableStore<KOReaderCredentialStore>;
 
  public:
+  static constexpr size_t MAX_CUSTOM_HEADERS = KOREADER_MAX_CUSTOM_HEADERS;
+
   static const char* getFilePath() { return "/.crosspoint/koreader.json"; }
   void toJson(JsonDocument& doc) const;
   bool fromJson(JsonVariantConst doc);
@@ -83,8 +104,11 @@ class KOReaderCredentialStore : public PersistableStore<KOReaderCredentialStore>
   // Get base URL for API calls (with http:// normalization if no protocol, falls back to default)
   std::string getBaseUrl() const;
 
-  // Whether API calls target the CrossPoint sync server that supports protocol extensions.
-  bool usesCrossPointSyncServer() const;
+  // Server protocol/capability profile.
+  void setServerType(KOReaderServerType type);
+  KOReaderServerType getServerType() const { return serverType; }
+  bool supportsRichProgress() const { return serverType != KOReaderServerType::KOSYNC; }
+  bool supportsExtendedMetadata() const { return serverType == KOReaderServerType::OTHER; }
 
   // True when the configured server is a Midad origin. Midad does not serve the
   // KOSync protocol at all: account-scoped resume sync lives on
@@ -105,6 +129,9 @@ class KOReaderCredentialStore : public PersistableStore<KOReaderCredentialStore>
   void setSendMetadata(bool enabled);
   bool getSendMetadata() const { return sendMetadata; }
 
+  void setSyncClippings(bool enabled) { syncClippings = enabled; }
+  bool getSyncClippings() const { return syncClippings; }
+
   // Sync behavior
   void setSyncBehavior(KOReaderSyncBehavior behavior);
   KOReaderSyncBehavior getSyncBehavior() const { return syncBehavior; }
@@ -115,6 +142,9 @@ class KOReaderCredentialStore : public PersistableStore<KOReaderCredentialStore>
   bool hasPendingSync() const { return pendingSync.has_value(); }
   const std::optional<PendingKOReaderSync>& getPendingSync() const { return pendingSync; }
   void clearPendingSync();
+  // Custom headers sent with every sync request (index must be < MAX_CUSTOM_HEADERS)
+  void setCustomHeader(size_t index, const std::string& name, const std::string& value);
+  const std::array<HttpHeader, MAX_CUSTOM_HEADERS>& getCustomHeaders() const { return customHeaders; }
 };
 
 // Helper macro to access credential store

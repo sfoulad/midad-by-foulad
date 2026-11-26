@@ -27,13 +27,19 @@ std::string extractFouladBookId(const std::string& entryId) {
   return tail;
 }
 
-std::string acquisitionExtension(const std::string& acquisitionType) {
-  // foulad-ebooks derives this MIME type from the stored file's own
-  // extension, so mirror it back exactly (.xtch vs .xtc) rather than
-  // assuming one -- both are recognized identically for local file-type
-  // detection (FsHelpers::hasXtcExtension), so either is safe to save as.
-  if (acquisitionType == "application/x-xtch") return ".xtch";
-  if (acquisitionType == "application/x-xtc") return ".xtc";
+const char* acquisitionExtension(const OpdsBookFormat format) {
+  // The catalog derives the MIME type from the stored file's own extension, so
+  // mirror it back exactly (.xtch vs .xtc) rather than assuming one -- both are
+  // recognized identically for local file-type detection
+  // (FsHelpers::hasXtcExtension), so either is safe to save as.
+  switch (format) {
+    case OpdsBookFormat::XTCH:
+      return ".xtch";
+    case OpdsBookFormat::XTC:
+      return ".xtc";
+    case OpdsBookFormat::EPUB:
+      break;
+  }
   return ".epub";
 }
 

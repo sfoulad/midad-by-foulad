@@ -1,10 +1,12 @@
 #pragma once
 
+#include <OpdsEntry.h>
+
 #include <string>
 
-// The subset of FouladOpdsHooks with zero OpdsParser/OpdsServerStore/HAL
-// dependency, split into its own header so it's host-testable without any
-// library include paths beyond <string> -- see test/foulad_opds_hooks_pure/.
+// The subset of FouladOpdsHooks with no OpdsServerStore/HAL dependency, split
+// into its own header so it's host-testable with only the SDK's header-only
+// OpdsEntry.h on the include path -- see test/foulad_opds_hooks_pure/.
 // Implemented in FouladOpdsHooksPure.cpp; declarations re-exported from
 // FouladOpdsHooks.h so callers only ever need to include that one header.
 namespace FouladOpdsHooks {
@@ -19,11 +21,10 @@ namespace FouladOpdsHooks {
 // available" rather than a parse error.
 std::string extractFouladBookId(const std::string& entryId);
 
-// File extension to save an acquisition link's target under, based on
-// foulad-ebooks' one-format-per-book MIME convention (XTC-only books are
+// File extension to save an acquisition link's target under. The feed parser
+// records which format the chosen link carried (XTC-only books are
 // Arabic/PDF-sourced and recognized as downloadable BOOK entries too).
-// Defaults to ".epub" for anything else.
-std::string acquisitionExtension(const std::string& acquisitionType);
+const char* acquisitionExtension(OpdsBookFormat format);
 
 // Pure gating decision for a periodic device-tracking call: true only when
 // actually browsing (not loading/downloading), the server is Foulad eBooks,

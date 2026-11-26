@@ -7,6 +7,7 @@ target_include_directories(CssSectionCacheTest PRIVATE
   ${REPO_ROOT}/test/css_parser/stubs
   ${REPO_ROOT}/lib/Epub/Epub/css
   ${REPO_ROOT}/lib/Memory
+  ${REPO_ROOT}/lib/AsciiText
 )
 
 target_link_libraries(CssSectionCacheTest PRIVATE

@@ -8,12 +8,13 @@ extern "C" {
 #undef otherwise
 
 #include <Logging.h>
+#include <Memory.h>
 #include <Utf8.h>
 
 #include <cstring>
 #include <mutex>
 
-// Guards the static bidi_char buffers in applyBidiVisual() and
+// Guards the shared workspace in applyBidiVisual() and
 // computeVisualWordOrder().  The bidi+shaping pipeline is not reentrant;
 // this mutex serialises access so multi-core callers don't corrupt each
 // other's intermediate state.
@@ -122,6 +123,15 @@ bool applyBidiVisual(const char* utf8, std::string& out, int paragraphLevel) {
   out.reserve(std::strlen(utf8));
   for (int i = 0; i < count; i++) {
     const uint32_t cp = line[i].wc;
+    // Match the name's base letters in visual order, skipping their niqqud.
+    int end = cp == 0x05D4 || isTransparentMark(cp) ? i : count, matched = 0;
+    for (; end < count && matched < 4; ++end)
+      if (!isTransparentMark(line[end].wc)) matched = line[end].wc == U"הוהי"[matched] ? matched + 1 : 5;
+    if (matched == 4) {
+      out += "'ה";
+      i = end - 1;
+      continue;
+    }
     if (!isTransparentMark(cp)) {
       utf8AppendCodepoint(cp, out);
       continue;

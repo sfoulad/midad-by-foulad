@@ -34,8 +34,16 @@ bool isClockValid() { return HalClock::isSystemTimeValid(); }
 bool isClockValid(const uint32_t epochSeconds) { return epochSeconds >= MIN_PLAUSIBLE_EPOCH; }
 
 int32_t localOffsetSeconds() {
-  // clockUtcOffsetQ is a biased quarter-hour offset: 48 = UTC+0.
-  return (static_cast<int32_t>(SETTINGS.clockUtcOffsetQ) - 48) * 15 * 60;
+  // The active POSIX TZ rule (timezones::applyToClock) decides the offset, DST
+  // included, so it is read back from the C library rather than from settings.
+  const time_t now = time(nullptr);
+  struct tm local;
+  struct tm utc;
+  localtime_r(&now, &local);
+  gmtime_r(&now, &utc);
+  int32_t dayDelta = local.tm_yday - utc.tm_yday;
+  if (local.tm_year != utc.tm_year) dayDelta = local.tm_year > utc.tm_year ? 1 : -1;  // year boundary
+  return dayDelta * 86400 + (local.tm_hour - utc.tm_hour) * 3600 + (local.tm_min - utc.tm_min) * 60;
 }
 
 uint32_t getLocalDayOrdinal(const uint32_t epochSeconds) {

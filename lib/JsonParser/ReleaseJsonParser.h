@@ -1,9 +1,9 @@
 #pragma once
 
+#include <StreamingJsonParser.h>
+
 #include <cstddef>
 #include <cstdint>
-
-#include "StreamingJsonParser.h"
 
 // Parses either GET /releases/latest's response (a single release object) or
 // GET /releases' response (an array of every release, newest-first, used to

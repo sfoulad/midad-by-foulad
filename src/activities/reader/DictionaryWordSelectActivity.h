@@ -12,13 +12,17 @@
 
 class DictionaryWordSelectActivity final : public Activity {
  public:
+  // presetQuery: text already chosen elsewhere (the reader's selection, which can
+  // span several words) -- looked up straight away; the word picker stays
+  // underneath for a second try.
   DictionaryWordSelectActivity(GfxRenderer& renderer, MappedInputManager& mappedInput, std::shared_ptr<Page> page,
-                               int readerFontId, int marginLeft, int marginTop)
+                               int readerFontId, int marginLeft, int marginTop, std::string presetQuery = {})
       : Activity("DictionaryWordSelect", renderer, mappedInput),
         page(std::move(page)),
         readerFontId(readerFontId),
         marginLeft(marginLeft),
-        marginTop(marginTop) {}
+        marginTop(marginTop),
+        presetQuery(std::move(presetQuery)) {}
 
   void onEnter() override;
   void onExit() override;
@@ -93,6 +97,8 @@ class DictionaryWordSelectActivity final : public Activity {
   void moveRow(int delta);
   void moveWord(int delta);
   void lookupSelectedWord();
+  void lookupQuery(const std::string& query);
+  std::string presetQuery;
   void updateSelectionHighlight();
   bool redrawSelectionFast();
   void prewarmCurrentSelectionText() const;

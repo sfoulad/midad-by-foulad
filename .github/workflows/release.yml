@@ -2,7 +2,7 @@ name: Compile Release
 
 # Builds every board's release firmware on tag push, with the .bin named
 # exactly as OtaUpdater requests it from the GitHub release:
-# crosspoint-<version>-<device>.bin, where <version> is the tag without its
+# midad-<version>-<device>.bin, where <version> is the tag without its
 # leading "v" and the combined C3 X4/X3 image uses the device tag x3-x4.
 # Attaches the built .bin files to the release as-is -- CrossPoint's standard
 # unsigned firmware format, no cryptographic firmware authentication.
@@ -42,6 +42,15 @@ jobs:
           - release_env: papermono-gh_release
             rc_env: papermono-gh_release_rc
             device: papermono
+          - release_env: metalio_eink4-gh_release
+            rc_env: metalio_eink4-gh_release_rc
+            device: metalio_eink4
+          - release_env: eego_a4-gh_release
+            rc_env: eego_a4-gh_release_rc
+            device: eego_a4
+          - release_env: picco-gh_release
+            rc_env: picco-gh_release_rc
+            device: picco
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -105,10 +114,31 @@ jobs:
         # to a fresh download+verify per package on an empty runner).
         run: python3 scripts/verify_platformio_packages.py
 
+      - name: Pin pioarduino core inside the platform penv
+        env:
+          PIO_ENV: ${{ github.event.release.prerelease && matrix.rc_env || matrix.release_env }}
+        run: |
+          set -euo pipefail
+          # Envs with custom_sdkconfig run a nested `pio run` from
+          # ~/.platformio/penv. Keep that core on the same version as the outer core.
+          # See https://github.com/pioarduino/platform-espressif32/issues/529
+          pio pkg install -e "$PIO_ENV"
+          uv pip install --python ~/.platformio/penv/bin/python "pioarduino==6.1.19"
+          ~/.platformio/penv/bin/pio --version
+
       - name: Build CrossPoint
         env:
           PIO_ENV: ${{ github.event.release.prerelease && matrix.rc_env || matrix.release_env }}
-        run: CROSSPOINT_RC_HASH="$(git rev-parse --short=7 HEAD)" pio run -e "$PIO_ENV" -j1
+          # Enrollment gate for the LCP service: official releases carry this
+          # key, self-builds do not (and lose only LCP). Rotate per release by
+          # updating the repo secret; retire old values in the service's
+          # RELEASE_KEYS list.
+          FREEINK_LCP_RELEASE_KEY: ${{ secrets.FREEINK_LCP_RELEASE_KEY }}
+        run: |
+          if [ -n "$FREEINK_LCP_RELEASE_KEY" ]; then
+            export PLATFORMIO_BUILD_FLAGS="-DFREEINK_LCP_RELEASE_KEY=\\\"$FREEINK_LCP_RELEASE_KEY\\\""
+          fi
+          CROSSPOINT_RC_HASH="$(git rev-parse --short=7 HEAD)" pio run -e "$PIO_ENV" -j1
 
       - name: Prepare firmware asset
         id: asset
@@ -117,7 +147,7 @@ jobs:
           RELEASE_TAG: ${{ github.event.release.tag_name }}
         run: |
           version="${RELEASE_TAG#v}"
-          asset="crosspoint-${version}-${{ matrix.device }}.bin"
+          asset="midad-${version}-${{ matrix.device }}.bin"
           cp ".pio/build/${PIO_ENV}/firmware.bin" "$asset"
           echo "name=$asset" >> "$GITHUB_OUTPUT"
 
@@ -136,7 +166,7 @@ jobs:
         uses: softprops/action-gh-release@3d0d9888cb7fd7b750713d6e236d1fcb99157228 # v3
         with:
           # OtaUpdater.cpp looks up releases/latest and matches an asset named
-          # exactly crosspoint-<version>-<device>.bin, where <version> is the tag
+          # exactly midad-<version>-<device>.bin, where <version> is the tag
           # without its leading "v" -- devices only see an update once this step
           # runs, the CI artifact above is not enough. Only the named asset per
           # board is attached here; bootloader.bin/firmware.elf/firmware.map/

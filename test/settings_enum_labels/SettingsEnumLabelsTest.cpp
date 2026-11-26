@@ -21,16 +21,7 @@
 // static_assert message, and the expected counts are read from each enum's own
 // COUNT sentinel rather than restated here.
 
-namespace {
-
-// Board-conditional rows deliberately publish a PREFIX of their full table
-// (see buildLongPressMenuValues() and the FREEINK_CAP_TOUCH split in
-// SettingsList.h). A prefix keeps every stored value's meaning; only a
-// different ORDER would move it. These check that the trim really is a prefix
-// -- i.e. exactly one entry short, from the end.
-constexpr std::size_t kOneTrimmed = 1;
-
-}  // namespace
+namespace {}  // namespace
 
 // --- Display ---
 
@@ -116,9 +107,9 @@ TEST(SettingsEnumLabels, TouchReaderControlsCoversEveryValue) {
 }
 
 TEST(SettingsEnumLabels, TouchReaderControlsLabelsTheShippedDefault) {
-  CrossPointSettings::TOUCH_READER_CONTROLS defaultValue = CrossPointSettings::TOUCH_READER_SWIPE;
-  ASSERT_LT(static_cast<std::size_t>(defaultValue), std::size(settings_labels::kTouchReaderControls));
-  EXPECT_EQ(settings_labels::kTouchReaderControls[defaultValue], StrId::STR_STATE_SWIPE);
+  const auto defaultValue = static_cast<std::size_t>(CrossPointSettings::TOUCH_READER_ON);
+  ASSERT_LT(defaultValue, std::size(settings_labels::kTouchReaderControls));
+  EXPECT_EQ(settings_labels::kTouchReaderControls[defaultValue], StrId::STR_STATE_ON);
 }
 
 TEST(SettingsEnumLabels, ShowReaderMenuCoversEveryValue) {
@@ -131,32 +122,8 @@ TEST(SettingsEnumLabels, LongPressBehaviorCoversEveryValue) {
             static_cast<std::size_t>(CrossPointSettings::LONG_PRESS_BUTTON_BEHAVIOR_COUNT));
 }
 
-// Regression: the row hardcoded four labels while LP_MENU_READER_MENU (4)
-// existed, and buildLongPressMenuValues() -- which trims that entry off on
-// non-home-key boards -- had no callers at all.
-TEST(SettingsEnumLabels, LongPressMenuCoversEveryValue) {
-  EXPECT_EQ(std::size(settings_labels::kLongPressMenu),
-            static_cast<std::size_t>(CrossPointSettings::LONG_PRESS_MENU_FUNCTION_COUNT));
-  EXPECT_EQ(settings_labels::kLongPressMenu[CrossPointSettings::LP_MENU_READER_MENU], StrId::STR_READER_MENU);
-}
-
-TEST(SettingsEnumLabels, LongPressMenuNoHomeKeyListIsAPrefix) {
-  EXPECT_EQ(settings_labels::kLongPressMenuNoHomeKeyCount, std::size(settings_labels::kLongPressMenu) - kOneTrimmed);
-  // Only the Reader Menu entry is dropped, so no other stored value moves.
-  EXPECT_EQ(settings_labels::kLongPressMenuNoHomeKeyCount,
-            static_cast<std::size_t>(CrossPointSettings::LP_MENU_READER_MENU));
-}
-
-TEST(SettingsEnumLabels, ShortPowerButtonCoversEveryValue) {
-  EXPECT_EQ(std::size(settings_labels::kShortPwrBtn), static_cast<std::size_t>(CrossPointSettings::SHORT_PWRBTN_COUNT));
-  EXPECT_EQ(settings_labels::kShortPwrBtn[CrossPointSettings::PWR_CONFIRM], StrId::STR_CONFIRM);
-}
-
-TEST(SettingsEnumLabels, ShortPowerButtonNoTouchListIsAPrefix) {
-  EXPECT_EQ(settings_labels::kShortPwrBtnNoTouchCount, std::size(settings_labels::kShortPwrBtn) - kOneTrimmed);
-  // Confirm is the only entry dropped on non-touch boards.
-  EXPECT_EQ(settings_labels::kShortPwrBtnNoTouchCount, static_cast<std::size_t>(CrossPointSettings::PWR_CONFIRM));
-}
+// The long-press menu and short power button rows are built at runtime from the
+// board's capabilities (SettingsList.h), not from a fixed label table.
 
 TEST(SettingsEnumLabels, TiltPageTurnCoversEveryValue) {
   EXPECT_EQ(std::size(settings_labels::kTiltPageTurn),
@@ -201,7 +168,7 @@ TEST(SettingsEnumLabels, OpdsFilenameFormatCoversEveryValue) {
 // real cardinality, so pin the sentinels the vectors are sized from.
 TEST(SettingsEnumLabels, ValueIndexedTablesHaveTheExpectedCardinality) {
   EXPECT_EQ(static_cast<std::size_t>(CrossPointSettings::SLEEP_SCREEN_MODE_COUNT),
-            static_cast<std::size_t>(CrossPointSettings::TRANSPARENT_CUSTOM) + 1);
+            static_cast<std::size_t>(CrossPointSettings::COVER_TRANSPARENT) + 1);
   EXPECT_EQ(static_cast<std::size_t>(CrossPointSettings::STATUS_BAR_CLOCK_MODE_COUNT),
             static_cast<std::size_t>(CrossPointSettings::STATUS_BAR_CLOCK_LEFT) + 1);
 }

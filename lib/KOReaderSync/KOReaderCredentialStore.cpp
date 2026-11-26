@@ -17,7 +17,7 @@ constexpr char DEFAULT_SERVER_URL[] = "https://sync.crosspointreader.com";
 constexpr char LEGACY_DEFAULT_SERVER_URL[] = "https://sync.koreader.rocks:443";
 
 // Bumped when a change to defaults would alter behavior for existing configs.
-constexpr uint8_t CONFIG_VERSION = 2;
+constexpr uint8_t CONFIG_VERSION = 3;
 }  // namespace
 
 void KOReaderCredentialStore::toJson(JsonDocument& doc) const {
@@ -25,8 +25,10 @@ void KOReaderCredentialStore::toJson(JsonDocument& doc) const {
   doc["username"] = getUsername();
   doc["password_obf"] = obfuscation::obfuscateToBase64(getPassword());
   doc["serverUrl"] = getServerUrl();
+  doc["serverType"] = static_cast<uint8_t>(getServerType());
   doc["matchMethod"] = static_cast<uint8_t>(getMatchMethod());
   doc["sendMetadata"] = getSendMetadata();
+  doc["syncClippings"] = getSyncClippings();
   doc["syncBehavior"] = static_cast<uint8_t>(getSyncBehavior());
   if (pendingSync) {
     JsonObject p = doc["pendingSync"].to<JsonObject>();
@@ -39,6 +41,12 @@ void KOReaderCredentialStore::toJson(JsonDocument& doc) const {
     if (pendingSync->paragraphIndex) {
       p["paragraphIndex"] = *pendingSync->paragraphIndex;
     }
+  }
+  JsonArray headers = doc["headers"].to<JsonArray>();
+  for (const auto& header : customHeaders) {
+    JsonObject headerObj = headers.add<JsonObject>();
+    headerObj["name"] = header.name;
+    headerObj["value_obf"] = obfuscation::obfuscateToBase64(header.value);
   }
 }
 
@@ -56,12 +64,30 @@ bool KOReaderCredentialStore::fromJson(JsonVariantConst doc) {
   // against the old default — pin that URL so the upgrade doesn't switch servers
   // out from under the user. Fresh setups get the new default.
   const uint8_t cfgVersion = doc["cfgVersion"] | (uint8_t)1;
-  if (cfgVersion < CONFIG_VERSION) {
+  if (cfgVersion < 2) {
     if (getServerUrl().empty() && hasCredentials()) {
       LOG_DBG("KRS", "Pre-v2 config used the old default server; pinning %s", LEGACY_DEFAULT_SERVER_URL);
       setServerUrl(LEGACY_DEFAULT_SERVER_URL);
     }
-    needsResave = true;  // stamp cfgVersion so this migration runs once
+    needsResave = true;
+  }
+
+  // v3 replaces hostname-based enhanced-progress detection with an explicit
+  // protocol profile. Preserve previous behavior on upgrade: only the built-in
+  // CrossPoint URL was enhanced, while every custom URL was strict KOSync.
+  const JsonVariantConst serverTypeValue = doc["serverType"];
+  if (cfgVersion < CONFIG_VERSION || serverTypeValue.isNull()) {
+    setServerType(getBaseUrl() == DEFAULT_SERVER_URL ? KOReaderServerType::CROSSPOINT : KOReaderServerType::KOSYNC);
+    needsResave = true;
+  } else {
+    const uint8_t type = serverTypeValue.as<uint8_t>();
+    if (type <= static_cast<uint8_t>(KOReaderServerType::OTHER)) {
+      setServerType(static_cast<KOReaderServerType>(type));
+    } else {
+      LOG_DBG("KRS", "Invalid serverType %u in JSON, resetting to KOSYNC", type);
+      setServerType(KOReaderServerType::KOSYNC);
+      needsResave = true;
+    }
   }
 
   uint8_t method = doc["matchMethod"] | (uint8_t)0;
@@ -72,6 +98,15 @@ bool KOReaderCredentialStore::fromJson(JsonVariantConst doc) {
     setMatchMethod(DocumentMatchMethod::FILENAME);
   }
   setSendMetadata(doc["sendMetadata"] | false);
+  setSyncClippings(doc["syncClippings"] | false);
+
+  size_t headerIndex = 0;
+  for (JsonObjectConst headerObj : doc["headers"].as<JsonArrayConst>()) {
+    if (headerIndex >= MAX_CUSTOM_HEADERS) break;
+    customHeaders[headerIndex].name = headerObj["name"] | "";
+    customHeaders[headerIndex].value = obfuscation::deobfuscateFromBase64(headerObj["value_obf"] | "");
+    headerIndex++;
+  }
 
   // Migration: a credential file predating this setting has no "syncBehavior" key and must
   // default to ASK_EVERY_TIME to preserve existing users' behavior. Only a brand-new store
@@ -169,7 +204,13 @@ std::string KOReaderCredentialStore::getBaseUrl() const {
   return url;
 }
 
-bool KOReaderCredentialStore::usesCrossPointSyncServer() const { return getBaseUrl() == DEFAULT_SERVER_URL; }
+void KOReaderCredentialStore::setServerType(KOReaderServerType type) {
+  if (static_cast<uint8_t>(type) > static_cast<uint8_t>(KOReaderServerType::OTHER)) {
+    type = KOReaderServerType::KOSYNC;
+  }
+  serverType = type;
+  LOG_DBG("KRS", "Set server type: %u", static_cast<unsigned>(type));
+}
 
 bool KOReaderCredentialStore::targetsMidadOrigin() const { return koreader_sync::isMidadSyncOrigin(getBaseUrl()); }
 
@@ -202,4 +243,11 @@ void KOReaderCredentialStore::clearPendingSync() {
   if (!pendingSync) return;
   pendingSync.reset();
   saveToFile();
+}
+
+void KOReaderCredentialStore::setCustomHeader(size_t index, const std::string& name, const std::string& value) {
+  if (index >= MAX_CUSTOM_HEADERS) return;
+  customHeaders[index].name = name;
+  customHeaders[index].value = value;
+  LOG_DBG("KRS", "Set custom header %zu: %s", index, name.empty() ? "(cleared)" : name.c_str());
 }

@@ -335,7 +335,7 @@
         status.textContent = 'No StarDict files selected.';
         return;
       }
-      if (!files.some(f => /\.ifo$/i.test(f.name))) {
+      if (!files.some(f => (/\.ifo$/i).test(f.name))) {
         status.className = 'status-err';
         status.style.display = 'block';
         status.textContent = 'Selection is missing the .ifo file.';

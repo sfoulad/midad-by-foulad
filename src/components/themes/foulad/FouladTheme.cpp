@@ -308,7 +308,7 @@ void FouladTheme::drawRecentBookCover(GfxRenderer& renderer, Rect rect, const st
         SETTINGS.hideBatteryPercentage != CrossPointSettings::HIDE_BATTERY_PERCENTAGE::HIDE_ALWAYS;
     if (halClock.isAvailable()) {
       char timeBuf[9];
-      if (halClock.formatTime(timeBuf, sizeof(timeBuf), SETTINGS.clockUtcOffsetQ, SETTINGS.clockFormat == 1)) {
+      if (halClock.formatTime(timeBuf, sizeof(timeBuf), SETTINGS.clockFormat == 1)) {
         const int clockX = rtl ? rect.x + rect.width - kHeroPadding - renderer.getTextWidth(SMALL_FONT_ID, timeBuf)
                                : rect.x + kHeroPadding;
         renderer.drawText(SMALL_FONT_ID, clockX, rect.y, timeBuf);

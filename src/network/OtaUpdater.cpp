@@ -9,9 +9,9 @@
 #include "HttpUrlParts.h"
 #include <mbedtls/sha256.h>
 #include <Logging.h>
+#include <Memory.h>
 #include <ReleaseJsonParser.h>
 #include <esp_ota_ops.h>
-#include <esp_wifi.h>
 // clang-format on
 
 #include <algorithm>
@@ -216,9 +216,20 @@ OtaUpdater::OtaUpdaterError OtaUpdater::checkForUpdate() {
   HttpDownloader::ConditionalGet conditional;
   if (cache.usable()) conditional.ifNoneMatch = cache.etag;
 
-  ReleaseJsonParser releaseParser;
+  // Stream the ~32KB release JSON straight into the parser as it arrives.
+  // Buffering the whole body in a std::string would add a growing allocation
+  // on top of the TLS session's heap during the fetch; with -fno-exceptions an
+  // OOM there aborts. fetchUrl handles the verified-https GET, redirects, and
+  // User-Agent (see HttpDownloader).
+  // Heap-allocated: the parser embeds a 2 KB JSON token buffer.
+  auto releaseParserPtr = makeUniqueNoThrow<ReleaseJsonParser>();
+  if (!releaseParserPtr) {
+    LOG_ERR("OTA", "OOM: release parser");
+    return OOM_ERROR;
+  }
+  ReleaseJsonParser& releaseParser = *releaseParserPtr;
   releaseParser.setFirmwareAssetName("");
-  // Each board updates from crosspoint-<version>-<device>.bin. The combined
+  // Each board updates from midad-<version>-<device>.bin. The combined
   // C3 image uses x3-x4; other asset suffixes match their firmware board tag.
   const bool isX4 = board_tag::boardNameLen() == 2 && memcmp(board_tag::boardName(), "x4", 2) == 0;
   char assetSuffix[20] = "-x3-x4";
@@ -237,11 +248,11 @@ OtaUpdater::OtaUpdaterError OtaUpdater::checkForUpdate() {
       offset++;
       if (releaseParser.foundTag()) {
         // Assets are named from the version, not the tag: the release workflow
-        // writes crosspoint-${TAG#v}-<device>.bin, so a "v" prefix must be dropped
+        // writes midad-${TAG#v}-<device>.bin, so a "v" prefix must be dropped
         // here too. No-op for tags that already start with a digit.
         const char* version = releaseParser.getTagName();
         if (*version == 'v') ++version;
-        snprintf(assetName, sizeof(assetName), "crosspoint-%s%s.bin", version, assetSuffix);
+        snprintf(assetName, sizeof(assetName), "midad-%s%s.bin", version, assetSuffix);
         releaseParser.setFirmwareAssetName(assetName);
         assetNameSet = true;
       }
@@ -348,9 +359,6 @@ OtaUpdater::OtaUpdaterError OtaUpdater::installUpdate(ProgressCallback onProgres
     return INTERNAL_UPDATE_ERROR;
   }
 
-  /* For better timing and connectivity, we disable power saving for WiFi */
-  esp_wifi_set_ps(WIFI_PS_NONE);
-
   processedSize = 0;
   int lastReportedPct = -1;
   bool flashOk = true;
@@ -433,9 +441,6 @@ OtaUpdater::OtaUpdaterError OtaUpdater::installUpdate(ProgressCallback onProgres
     }
     return true;
   });
-
-  /* Return back to default power saving for WiFi in case of failing */
-  esp_wifi_set_ps(WIFI_PS_MIN_MODEM);
 
   if (wrongChip || tagScanner.mismatch()) {
     LOG_ERR("OTA", "Firmware install aborted: wrong device");

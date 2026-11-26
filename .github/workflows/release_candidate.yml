@@ -11,7 +11,6 @@ env:
 
 jobs:
   build-release-candidate:
-    if: startsWith(github.ref_name, 'release/')
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -29,6 +28,12 @@ jobs:
             device: x4c
           - pio_env: papermono-gh_release_rc
             device: papermono
+          - pio_env: metalio_eink4-gh_release_rc
+            device: metalio_eink4
+          - pio_env: eego_a4-gh_release_rc
+            device: eego_a4
+          - pio_env: picco-gh_release_rc
+            device: picco
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -78,7 +83,7 @@ jobs:
         # Must match the tag published below exactly (tag minus its leading "v"),
         # because OtaUpdater derives the asset name from tag_name -- see release.yml.
         run: |
-          asset="crosspoint-${CROSSPOINT_VERSION}-rc+${SHORT_SHA}-${{ matrix.device }}.bin"
+          asset="midad-${CROSSPOINT_VERSION}-rc+${SHORT_SHA}-${{ matrix.device }}.bin"
           cp ".pio/build/${{ matrix.pio_env }}/firmware.bin" \
             ".pio/build/${{ matrix.pio_env }}/${asset}"
           echo "RC_ASSET=${asset}" >> "$GITHUB_ENV"

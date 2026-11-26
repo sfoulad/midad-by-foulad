@@ -3,8 +3,8 @@
 #include <GfxRenderer.h>
 #include <I18n.h>
 #include <Logging.h>
-#include <OpdsParser.h>
-#include <OpdsStream.h>
+#include <Memory.h>
+#include <OpdsFeedParser.h>
 #include <WiFi.h>
 
 #include <cstdio>
@@ -103,9 +103,18 @@ bool MidadSyncActivity::resolveBookId() {
   if (srv == servers.end() || bookTitle.empty()) return false;
 
   const std::string url = std::string(FOULAD_EBOOKS_URL) + "/search?q=" + urlEncode(bookTitle);
-  OpdsParser parser;
-  OpdsParserStream stream{parser};
-  if (!HttpDownloader::fetchUrl(url, stream, srv->username, srv->password) || !parser) return false;
+  auto parser = makeUniqueNoThrow<OpdsFeedParser>();
+  if (!parser) {
+    LOG_ERR("SYNC", "OOM: feed parser");
+    return false;
+  }
+  OpdsFeedParser* const sink = parser.get();
+  if (!HttpDownloader::fetchUrl(
+          url, [sink](const uint8_t* data, const size_t len) { return sink->write(data, len) == len; },
+          srv->username, srv->password) ||
+      parser->error()) {
+    return false;
+  }
 
   // Match on the filename the downloader WOULD have produced, not on title text.
   // That string is how the local file got its name in the first place
@@ -118,7 +127,8 @@ bool MidadSyncActivity::resolveBookId() {
   const std::string localStem = dot == std::string::npos ? localName : localName.substr(0, dot);
 
   std::string found;
-  for (const auto& entry : parser.getBooks()) {
+  for (const auto& entry : parser->takeEntries()) {
+    if (entry.type != OpdsEntryType::BOOK) continue;
     const std::string stem =
         StringUtils::sanitizeFilename((entry.author.empty() ? "" : entry.author + " - ") + entry.title);
     if (stem != localStem) continue;

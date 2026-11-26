@@ -19,8 +19,8 @@ struct LayoutInfo {
 // and append new layouts so SDK enum changes cannot reinterpret saved masks.
 inline constexpr LayoutInfo ALL[] = {
     // Only layouts whose Language this fork ships. Midad carries EN/AR/BG/FA
-    // (the rest were dropped to cut firmware size), and the SDK has no Arabic,
-    // Bulgarian or Persian keyboard, so those fall back to English.
+    // (the rest were dropped to cut firmware size). The SDK has an Arabic
+    // layout (ArabicAr) but none for Bulgarian or Persian.
     //
     // Nothing opens a FreeInkUI keyboard in this fork yet, so this mask only
     // drives the settings screen -- startingLayout() and next() have no callers.

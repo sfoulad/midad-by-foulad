@@ -38,7 +38,11 @@ constexpr char FILE_NAME[] = "/book_settings.bin";
 // second one, WHICH built-in needed its own byte, same reasoning as
 // arabicFontFamily in v2). v1 lacked arabicFontFamily too. v1, v2, and v3 are
 // all still readable.
-constexpr uint8_t FORMAT_VERSION = 4;
+// v5: same 73-byte layout; buf[5] (lineSpacing) now indexes the seven
+// percent-of-font-size options (ReaderLineSpacing.h). v1-v4 stored the old
+// Tight/Normal/Wide/Extra Wide (0..3) and fold one step up (110%..145%), the
+// same mapping CrossPointSettings applies to a legacy global lineSpacing.
+constexpr uint8_t FORMAT_VERSION = 5;
 constexpr size_t PAYLOAD_SIZE = 3 + 6 + 32 + 32;
 constexpr size_t V1_PAYLOAD_SIZE = 3 + 4 + 32 + 32;
 constexpr size_t V2_PAYLOAD_SIZE = 3 + 5 + 32 + 32;
@@ -46,6 +50,8 @@ constexpr size_t V2_PAYLOAD_SIZE = 3 + 5 + 32 + 32;
 // them) -- kept as a separate name purely for readability at the version-check
 // site below, not because the byte count differs.
 constexpr size_t V3_PAYLOAD_SIZE = PAYLOAD_SIZE;
+constexpr size_t V4_PAYLOAD_SIZE = PAYLOAD_SIZE;
+constexpr uint8_t LEGACY_LINE_SPACING_COUNT = 4;
 
 inline uint8_t sanitizeEnum(const uint8_t v, const uint8_t count) {
   return v < count ? v : CrossPointSettings::BOOK_NO_OVERRIDE;
@@ -65,12 +71,13 @@ inline void applyToSettings(const std::string& bookCachePath) {
   const bool v1 = buf[2] == 1 && got == static_cast<int>(V1_PAYLOAD_SIZE);
   const bool v2 = buf[2] == 2 && got == static_cast<int>(V2_PAYLOAD_SIZE);
   const bool v3 = buf[2] == 3 && got == static_cast<int>(V3_PAYLOAD_SIZE);
-  const bool v4 = buf[2] == FORMAT_VERSION && got == static_cast<int>(PAYLOAD_SIZE);
-  if (!v1 && !v2 && !v3 && !v4) return;
-  const size_t namesAt = (v3 || v4) ? 9 : (v2 ? 8 : 7);
+  const bool v4 = buf[2] == 4 && got == static_cast<int>(V4_PAYLOAD_SIZE);
+  const bool v5 = buf[2] == FORMAT_VERSION && got == static_cast<int>(PAYLOAD_SIZE);
+  if (!v1 && !v2 && !v3 && !v4 && !v5) return;
+  const size_t namesAt = (v3 || v4 || v5) ? 9 : (v2 ? 8 : 7);
 
-  if (v4) {
-    // v4: buf[3] is a raw point size (or BOOK_NO_OVERRIDE) already.
+  if (v4 || v5) {
+    // v4+: buf[3] is a raw point size (or BOOK_NO_OVERRIDE) already.
     SETTINGS.bookFontSize = buf[3];
   } else {
     // v1-v3: buf[3] holds the legacy SMALL/MEDIUM/LARGE/EXTRA_LARGE slot (0..3)
@@ -83,12 +90,19 @@ inline void applyToSettings(const std::string& bookCachePath) {
                                 : static_cast<uint8_t>(12 + legacySlot * 2);
   }
   SETTINGS.bookArabicFontSize = sanitizeEnum(buf[4], CrossPointSettings::FONT_SIZE_COUNT);
-  SETTINGS.bookLineSpacing = sanitizeEnum(buf[5], CrossPointSettings::LINE_COMPRESSION_COUNT);
+  if (v5) {
+    SETTINGS.bookLineSpacing = sanitizeEnum(buf[5], CrossPointSettings::LINE_COMPRESSION_COUNT);
+  } else {
+    const uint8_t legacySpacing = sanitizeEnum(buf[5], LEGACY_LINE_SPACING_COUNT);
+    SETTINGS.bookLineSpacing = legacySpacing == CrossPointSettings::BOOK_NO_OVERRIDE
+                                   ? CrossPointSettings::BOOK_NO_OVERRIDE
+                                   : static_cast<uint8_t>(legacySpacing + 1);
+  }
   SETTINGS.bookParagraphAlignment = sanitizeEnum(buf[6], CrossPointSettings::PARAGRAPH_ALIGNMENT_COUNT);
-  if (v2 || v3 || v4) {
+  if (v2 || v3 || v4 || v5) {
     SETTINGS.bookArabicFontFamily = sanitizeEnum(buf[7], CrossPointSettings::ARABIC_FONT_FAMILY_COUNT);
   }
-  if (v3 || v4) {
+  if (v3 || v4 || v5) {
     SETTINGS.bookFontFamily = sanitizeEnum(buf[8], CrossPointSettings::FONT_FAMILY_COUNT);
   }
   memcpy(SETTINGS.bookSdFontFamilyName, buf + namesAt, sizeof(SETTINGS.bookSdFontFamilyName));

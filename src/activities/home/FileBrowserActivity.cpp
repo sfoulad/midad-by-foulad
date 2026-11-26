@@ -341,11 +341,14 @@ void FileBrowserActivity::activateSelected(const bool forceDelete) {
       }
     };
 
-    std::string heading = tr(STR_DELETE) + std::string("? ");
-
     // Compose the display copy; `entry` stays raw for the delete path itself.
-    startActivityForResult(
-        std::make_unique<ConfirmationActivity>(renderer, mappedInput, heading, utf8ComposeNfc(entry)), handler);
+    auto confirmation = makeUniqueNoThrow<ConfirmationActivity>(renderer, mappedInput, tr(STR_DELETE_ITEM_CONFIRM),
+                                                                utf8ComposeNfc(entry));
+    if (!confirmation) {
+      LOG_ERR("FileBrowser", "OOM: delete confirmation");
+      return;
+    }
+    startActivityForResult(std::move(confirmation), handler);
     return;
   } else {
     // --- SHORT PRESS ACTION: OPEN/NAVIGATE ---
