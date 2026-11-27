@@ -16,6 +16,10 @@ void begin();
 // command isn't a test-hook command.
 bool handleCommand(const char* cmd);
 
+// True after AWAKE ON until AWAKE OFF or a restart: the main loop treats it as
+// activity, so a device on the test bench never auto-sleeps mid-run.
+bool keepAwake();
+
 }  // namespace testhooks
 
 #endif

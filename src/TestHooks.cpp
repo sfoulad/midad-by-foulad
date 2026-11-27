@@ -40,6 +40,8 @@ constexpr const char* BUTTON_NAMES[BUTTON_COUNT] = {"BACK", "CONFIRM", "LEFT", "
 // handleCommand() and read by the hook, both on the main loop task.
 unsigned long releaseAt[BUTTON_COUNT] = {};
 
+bool awake = false;
+
 // ORed into the raw button state by InputManager::update(), so an injected
 // press is debounced, timed and long-pressed exactly like a physical one.
 uint8_t injectedButtons() {
@@ -167,7 +169,14 @@ void begin() {
   InputManager::setButtonHook(&injectedButtons);
 }
 
+bool keepAwake() { return awake; }
+
 bool handleCommand(const char* cmd) {
+  if (strcmp(cmd, "AWAKE ON") == 0 || strcmp(cmd, "AWAKE OFF") == 0) {
+    awake = cmd[7] == 'N';
+    logSerial.printf("AWAKE: %s\n", awake ? "on" : "off");
+    return true;
+  }
   if (strcmp(cmd, "STATE") == 0) {
     printState();
     return true;

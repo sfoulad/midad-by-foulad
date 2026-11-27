@@ -1622,7 +1622,10 @@ void loop() {
   const bool anyReleased = gpio.wasAnyReleased();
   const bool touchActivity = gpio.wasTouchActivity();
   const bool tiltActivity = halTiltSensor.hadActivity();
-  const bool blockedByActivity = activityManager.preventAutoSleep();
+  bool blockedByActivity = activityManager.preventAutoSleep();
+#if MIDAD_TEST_HOOKS
+  blockedByActivity = blockedByActivity || testhooks::keepAwake();
+#endif
   if (anyPressed || anyReleased || touchActivity || tiltActivity || remoteActed || blockedByActivity) {
     lastActivityTime = millis();         // Reset inactivity timer
     powerManager.setPowerSaving(false);  // Restore normal CPU frequency on user activity

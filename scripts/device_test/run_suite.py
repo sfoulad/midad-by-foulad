@@ -129,6 +129,10 @@ def main() -> int:
     dev = MidadDevice(args.port, log_path=out / "serial.log")
     try:
         dev.drain(1.0)
+        try:
+            dev.command("AWAKE ON")  # no auto-sleep mid-run; cleared by the next restart
+        except Exception as err:  # noqa: BLE001 - firmware older than AWAKE
+            print(f"AWAKE not supported ({err}); device may auto-sleep")
         mac = dict(re.findall(r"(\w+)=(\S+)", dev.state().raw)).get("mac", "")
         print(f"Device {mac} on {dev.port}")
         if args.allow_destructive and mac.lower() in DAILY_USE_MACS:
