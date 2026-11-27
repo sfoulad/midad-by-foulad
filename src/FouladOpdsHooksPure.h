@@ -11,14 +11,10 @@
 // FouladOpdsHooks.h so callers only ever need to include that one header.
 namespace FouladOpdsHooks {
 
-// Foulad eBooks' catalog feed writes each book entry's <id> as
-// "urn:opds-library:book:<numeric id>" (see foulad-ebooks'
-// resources/views/opds/books.blade.php) -- the same numeric id used for
-// device reading-stats reporting (EINK_DEVICE_TRACKING_TASKS.md). Returns ""
-// for anything that doesn't end in a run of digits (a non-Foulad OPDS
-// server's own id convention, a News entry's "urn:midad:feed:<id>", or a
-// malformed entry) so callers can treat that as "no Foulad book id
-// available" rather than a parse error.
+// Midad Core writes each book entry's <id> as "urn:midad-core:opds:book:<uuid>";
+// the uuid is the {ref} of Core's resume-position endpoint. Returns "" for any
+// other id (navigation and feed entries, a third-party OPDS server's own
+// convention, a malformed uuid) so callers treat it as "no Midad book id".
 std::string extractFouladBookId(const std::string& entryId);
 
 // File extension to save an acquisition link's target under. The feed parser

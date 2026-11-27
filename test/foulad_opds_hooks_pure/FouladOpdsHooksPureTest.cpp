@@ -3,23 +3,27 @@
 #include "FouladEbooksConfig.h"
 #include "FouladOpdsHooksPure.h"
 
-TEST(ExtractFouladBookId, ValidBookIdReturnsTrailingDigits) {
-  EXPECT_EQ(FouladOpdsHooks::extractFouladBookId("urn:opds-library:book:12345"), "12345");
+TEST(ExtractFouladBookId, CoreBookEntryReturnsItsUuid) {
+  EXPECT_EQ(FouladOpdsHooks::extractFouladBookId("urn:midad-core:opds:book:8540fe02-9889-5209-9a6e-af131b47bcb2"),
+            "8540fe02-9889-5209-9a6e-af131b47bcb2");
 }
 
-TEST(ExtractFouladBookId, NewsEntryIdIsRejected) {
-  // Different namespace ("urn:midad:feed:<id>") -- must NOT be parsed as a
-  // book id, or a news article silently overwrites a real book's reading
-  // position (see the function's own comment).
+TEST(ExtractFouladBookId, NavigationEntryIsRejected) {
+  // A feed/navigation entry must never be parsed as a book id, or its position
+  // would overwrite an unrelated book's.
+  EXPECT_EQ(FouladOpdsHooks::extractFouladBookId("urn:midad-core:opds:store:language:ar:all-books"), "");
   EXPECT_EQ(FouladOpdsHooks::extractFouladBookId("urn:midad:feed:3"), "");
 }
 
-TEST(ExtractFouladBookId, NonDigitTailIsRejected) {
-  EXPECT_EQ(FouladOpdsHooks::extractFouladBookId("urn:opds-library:book:abc"), "");
+TEST(ExtractFouladBookId, RetiredServerIdIsRejected) {
+  EXPECT_EQ(FouladOpdsHooks::extractFouladBookId("urn:opds-library:book:12345"), "");
 }
 
-TEST(ExtractFouladBookId, EmptyTailIsRejected) {
-  EXPECT_EQ(FouladOpdsHooks::extractFouladBookId("urn:opds-library:book:"), "");
+TEST(ExtractFouladBookId, MalformedUuidIsRejected) {
+  EXPECT_EQ(FouladOpdsHooks::extractFouladBookId("urn:midad-core:opds:book:"), "");
+  EXPECT_EQ(FouladOpdsHooks::extractFouladBookId("urn:midad-core:opds:book:8540fe02-9889-5209-9a6e-af131b47bcb"), "");
+  EXPECT_EQ(FouladOpdsHooks::extractFouladBookId("urn:midad-core:opds:book:8540fe02x9889-5209-9a6e-af131b47bcb2"), "");
+  EXPECT_EQ(FouladOpdsHooks::extractFouladBookId("urn:midad-core:opds:book:8540fe02-9889-5209-9a6e-af131b47bcbz"), "");
 }
 
 TEST(ExtractFouladBookId, UnrelatedPrefixIsRejected) {

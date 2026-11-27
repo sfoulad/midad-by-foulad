@@ -12,6 +12,7 @@
 #include "CrossPointState.h"
 #include "FouladDeviceTracking.h"
 #include "FouladEbooksConfig.h"
+#include "FouladOpdsHooksPure.h"
 #include "MappedInputManager.h"
 #include "OpdsServerStore.h"
 #include "RecentBooksStore.h"
@@ -87,13 +88,6 @@ std::string urlEncode(const std::string& in) {
   return out;
 }
 
-// Trailing digits of urn:opds-library:book:{id}. Mirrors OpdsBookBrowserActivity's
-// own extractor -- kept identical so both paths agree on what an id is.
-std::string extractId(const std::string& entryId) {
-  size_t end = entryId.size();
-  while (end > 0 && isdigit(static_cast<unsigned char>(entryId[end - 1]))) end--;
-  return end == entryId.size() ? "" : entryId.substr(end);
-}
 }  // namespace
 
 bool MidadSyncActivity::resolveBookId() {
@@ -110,8 +104,8 @@ bool MidadSyncActivity::resolveBookId() {
   }
   OpdsFeedParser* const sink = parser.get();
   if (!HttpDownloader::fetchUrl(
-          url, [sink](const uint8_t* data, const size_t len) { return sink->write(data, len) == len; },
-          srv->username, srv->password) ||
+          url, [sink](const uint8_t* data, const size_t len) { return sink->write(data, len) == len; }, srv->username,
+          srv->password) ||
       parser->error()) {
     return false;
   }
@@ -132,7 +126,7 @@ bool MidadSyncActivity::resolveBookId() {
     const std::string stem =
         StringUtils::sanitizeFilename((entry.author.empty() ? "" : entry.author + " - ") + entry.title);
     if (stem != localStem) continue;
-    const std::string id = extractId(entry.id);
+    const std::string id = FouladOpdsHooks::extractFouladBookId(entry.id);
     if (id.empty()) continue;
     if (!found.empty() && found != id) return false;  // ambiguous: refuse rather than guess
     found = id;

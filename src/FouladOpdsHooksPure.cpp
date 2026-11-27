@@ -9,20 +9,22 @@
 namespace FouladOpdsHooks {
 
 std::string extractFouladBookId(const std::string& entryId) {
-  // The prefix is checked, not just the trailing digits. News entries are
-  // "urn:midad:feed:<id>" in a DIFFERENT namespace, and a bare trailing-digit
-  // parse turns feed 3 into book 3 -- which is not a missing id, it is somebody
-  // else's book. That id is sent to Core's resume-position endpoint,
-  // so the failure mode is a news article silently overwriting the saved position
-  // of an unrelated real book. Anything that is not a book entry returns "".
-  static constexpr char kBookPrefix[] = "urn:opds-library:book:";
+  // Core book entries are "urn:midad-core:opds:book:<uuid>"; the uuid is the
+  // {ref} Core's resume-position endpoint takes. The prefix is checked, not just
+  // the shape of the tail: a navigation or feed entry in another namespace must
+  // never be mistaken for a book, or its position would overwrite an unrelated
+  // book's. Anything that is not a Core book entry returns "".
+  static constexpr char kBookPrefix[] = "urn:midad-core:opds:book:";
   static constexpr size_t kBookPrefixLen = sizeof(kBookPrefix) - 1;
+  static constexpr size_t kUuidLen = 36;
   if (entryId.compare(0, kBookPrefixLen, kBookPrefix) != 0) return "";
 
   const std::string tail = entryId.substr(kBookPrefixLen);
-  if (tail.empty()) return "";
-  for (const char c : tail) {
-    if (!isdigit(static_cast<unsigned char>(c))) return "";
+  if (tail.size() != kUuidLen) return "";
+  for (size_t i = 0; i < tail.size(); ++i) {
+    const char c = tail[i];
+    const bool dash = i == 8 || i == 13 || i == 18 || i == 23;
+    if (dash ? c != '-' : !isxdigit(static_cast<unsigned char>(c))) return "";
   }
   return tail;
 }
