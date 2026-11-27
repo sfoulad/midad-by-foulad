@@ -1875,17 +1875,28 @@ const char* resolveVisualText(const char* text, std::string& visualBuffer, const
 
 void GfxRenderer::drawLine(int x1, int y1, int x2, int y2, const bool state) const {
   if (fontCacheManager_ && fontCacheManager_->isScanning()) return;
+  // Straight lines are clipped to the screen up front, like fillRect(): a caller
+  // whose end point lands one pixel past the edge (x == width) otherwise logs an
+  // off-panel error for that pixel on every redraw.
+  const int screenW = getScreenWidth();
+  const int screenH = getScreenHeight();
   if (x1 == x2) {
+    if (x1 < 0 || x1 >= screenW) return;
     if (y2 < y1) {
       std::swap(y1, y2);
     }
+    y1 = std::max(y1, 0);
+    y2 = std::min(y2, screenH - 1);
     for (int y = y1; y <= y2; y++) {
       drawPixel(x1, y, state);
     }
   } else if (y1 == y2) {
+    if (y1 < 0 || y1 >= screenH) return;
     if (x2 < x1) {
       std::swap(x1, x2);
     }
+    x1 = std::max(x1, 0);
+    x2 = std::min(x2, screenW - 1);
     for (int x = x1; x <= x2; x++) {
       drawPixel(x, y1, state);
     }
@@ -1900,7 +1911,7 @@ void GfxRenderer::drawLine(int x1, int y1, int x2, int y2, const bool state) con
 
     int err = dx - dy;
     while (true) {
-      drawPixel(x1, y1, state);
+      if (x1 >= 0 && x1 < screenW && y1 >= 0 && y1 < screenH) drawPixel(x1, y1, state);
       if (x1 == x2 && y1 == y2) break;
       int e2 = 2 * err;
       if (e2 > -dy) {
