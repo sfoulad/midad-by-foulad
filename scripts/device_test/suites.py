@@ -354,15 +354,38 @@ def _ebooks_lines(dev, start: int) -> list[str]:
     return [l for l in dev.log_lines[start:] if EBOOKS_LOG.search(l) and "Wait complete" not in l]
 
 
+EBOOKS_TOP_ENTRIES = 2  # All Readers' Libraries, Midad Store
+
+
 def ebooks(r) -> None:
     """Open the Midad account library, browse it read-only, and time it."""
     dev = r.dev
     dev.perf = getattr(dev, "perf", [])
-    r.step("Home before the library", goto("Home"), expect="Home")
+    def home_first(dev):
+        if dev.state().activity == "OpdsBookBrowser":
+            dev.expect_restart(30.0)  # leaving the catalog restarts to drop WiFi
+        dev.command("GOTO Home")
+        end = time.time() + 40
+        while time.time() < end:
+            dev.drain(1.0)
+            try:
+                if dev.state().activity == "Home":
+                    break
+            except Exception:  # noqa: BLE001 - port re-enumerating after a restart
+                continue
+        dev.drain(HOME_SETTLE_S)
+
+    r.step("Home before the library", home_first, expect="Home")
 
     def open_library(dev):
         start = len(dev.log_lines)
         ms, steps = dev.measure("GOTO Ebooks", quiet=6.0, timeout=120.0)
+        if dev.state().activity == "Home":
+            # Older image without GOTO Ebooks: Home's Library tile sits right after
+            # the cover row, one Down from the first cover on a single-book shelf.
+            start = len(dev.log_lines)
+            dev.press("DOWN", 80, 1.5)
+            ms, steps = dev.measure("PRESS CONFIRM 80", quiet=6.0, timeout=120.0)
         st = dev.state()
         lines = _ebooks_lines(dev, start)
         r.ebooks_log = getattr(r, "ebooks_log", []) + ["--- open ---"] + lines
@@ -386,8 +409,35 @@ def ebooks(r) -> None:
         r.ebooks_log += ["--- scroll ---"] + _ebooks_lines(dev, start)
         return f"{ms:.0f} ms" if ms else "no refresh"
 
-    for i in range(1, 4):
-        r.step(f"Library: scroll {i}", scroll, expect="OpdsBookBrowser")
+    def open_entry(index):
+        def run(dev):
+            start = len(dev.log_lines)
+            for _ in range(index):
+                dev.press("DOWN", 80, 1.2)
+            ms, _ = dev.measure("PRESS CONFIRM 80", quiet=5.0, timeout=120.0)
+            lines = _ebooks_lines(dev, start)
+            r.ebooks_log += [f"--- open entry {index + 1} ---"] + lines
+            fetch = [l for l in lines if "FETCH" in l or "feed loaded" in l]
+            errs = [l for l in lines if "[ERR]" in l]
+            note = f"{ms:.0f} ms" if ms else "no refresh"
+            if fetch:
+                note += "; " + fetch[-1].split("] ", 2)[-1][:200]
+            if errs:
+                note += f"; {len(errs)} error line(s): " + errs[0].split("] ", 2)[-1][:200]
+            return note
+
+        return run
+
+    def back_to_top(dev):
+        start = len(dev.log_lines)
+        ms, _ = dev.measure("PRESS BACK 80", quiet=4.0, timeout=60.0)
+        r.ebooks_log += ["--- back ---"] + _ebooks_lines(dev, start)
+        return f"{ms:.0f} ms" if ms else "no refresh"
+
+    for index in range(EBOOKS_TOP_ENTRIES):
+        r.step(f"Library: open folder {index + 1}", open_entry(index), expect="OpdsBookBrowser")
+        r.step(f"Library: folder {index + 1} scroll", scroll, expect="OpdsBookBrowser")
+        r.step(f"Library: back from folder {index + 1}", back_to_top, expect="OpdsBookBrowser")
 
     def leave(dev):
         dev.expect_restart(30.0)  # leaving the catalog drops WiFi with a silent restart
