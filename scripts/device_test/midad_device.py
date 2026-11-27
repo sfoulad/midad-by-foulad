@@ -172,6 +172,30 @@ class MidadDevice:
                 lines.append(line)
         return lines
 
+    def measure(self, cmd: str, quiet: float = 1.5, timeout: float = 45.0) -> tuple[float | None, int]:
+        """Sends CMD:<cmd> and times it until the screen finishes updating.
+
+        Returns (ms from send to the last display-refresh step, refresh steps seen),
+        or (None, 0) if nothing refreshed. Done = no refresh step for `quiet` s.
+        """
+        t0 = time.time()
+        lines = self.command(cmd)
+        last = None
+        steps = 0
+        for line in lines:
+            if "Wait complete" in line:
+                last, steps = time.time(), steps + 1
+        end = t0 + timeout
+        while time.time() < end:
+            if last is not None and time.time() - last >= quiet:
+                break
+            line = self._readline()
+            if line is not None and "Wait complete" in line:
+                last, steps = time.time(), steps + 1
+        if last is None:
+            return None, 0
+        return (last - t0) * 1000.0, steps
+
     def command(self, cmd: str, timeout: float = 5.0) -> list[str]:
         """Sends CMD:<cmd> and returns the lines logged up to its CMDACK."""
         self.ser.reset_input_buffer()

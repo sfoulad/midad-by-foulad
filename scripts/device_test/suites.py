@@ -280,10 +280,75 @@ def detailed(r) -> None:
     r.step(f"Soak: {SOAK_CYCLES} laps of 8 screens", soak, expect="Home")
 
 
+# --- performance: press-to-screen-updated time for everyday actions ---
+
+PERF_REPEATS = 3
+
+
+def _timed(cmd_seq, label):
+    """Runs the setup commands, then times the last one PERF_REPEATS times."""
+
+    def run(dev):
+        samples = []
+        for _ in range(PERF_REPEATS):
+            for cmd in cmd_seq[:-1]:
+                dev.command(cmd)
+                dev.drain(READER_OPEN_SETTLE_S if cmd == "GOTO Quran" else GOTO_SETTLE_S + 1.5)
+            ms, steps = dev.measure(cmd_seq[-1])
+            if ms is not None:
+                samples.append(ms)
+            dev.drain(0.5)
+        if not samples:
+            raise AssertionError(f"{label}: screen never refreshed")
+        samples.sort()
+        med = samples[len(samples) // 2]
+        dev.perf.append((label, med, samples))
+        return f"median {med:.0f} ms (runs: {', '.join(f'{x:.0f}' for x in samples)})"
+
+    return run
+
+
+PERF_CASES = [
+    ("Open Home", ["GOTO Apps", "GOTO Home"]),
+    ("Home: move selection", ["GOTO Home", "PRESS DOWN 80"]),
+    ("Open Apps", ["GOTO Home", "GOTO Apps"]),
+    ("Open file browser", ["GOTO Home", "GOTO FileBrowser"]),
+    ("File browser: scroll", ["GOTO FileBrowser", "PRESS DOWN 80"]),
+    ("Open Settings", ["GOTO Home", "GOTO Settings"]),
+    ("Open Library", ["GOTO Home", "GOTO Library"]),
+    ("Open Recent books", ["GOTO Home", "GOTO RecentBooks"]),
+    ("Open Stats", ["GOTO Home", "GOTO Stats"]),
+    ("Open Dictionary", ["GOTO Home", "GOTO Dictionary"]),
+    ("Open the Quran (reader)", ["GOTO Home", "GOTO Quran"]),
+    ("Reader: next page", ["PRESS DOWN 150"]),
+    ("Reader: previous page", ["PRESS UP 150"]),
+    ("Back to Home from the reader", ["GOTO Quran", "PRESS BACK 80"]),
+]
+
+
+def performance(r) -> None:
+    """Times everyday actions from press to finished screen update (median of 3)."""
+    r.dev.perf = []
+    for label, cmds in PERF_CASES:
+        if label.startswith("Reader:"):
+            # Page turns need the book open; balance forward/back so position is kept.
+            r.dev.command("GOTO Quran")
+            r.dev.drain(READER_OPEN_SETTLE_S)
+        r.step(f"Perf: {label}", _timed(cmds, label), shot=False)
+        if label == "Reader: next page":
+            for _ in range(PERF_REPEATS):
+                r.dev.press("UP", PAGE_PRESS_MS, PAGE_TURN_SETTLE_S)
+        if label == "Reader: previous page":
+            for _ in range(PERF_REPEATS):
+                r.dev.press("DOWN", PAGE_PRESS_MS, PAGE_TURN_SETTLE_S)
+    r.step("Perf: back Home", goto("Home"), expect="Home")
+
+
 SUITES = {
     "smoke": smoke,
     "file_browser": file_browser,
     "leak": leak_check,
     "detailed": detailed,
     "reader": reader,
+    "performance": performance,
 }

@@ -53,7 +53,9 @@ class Runner:
         incidents_before = len(self.dev.incidents)
         result = {"n": index, "name": name, "ok": True, "notes": [], "shot": None, "state": None}
         try:
-            fn(self.dev)
+            note = fn(self.dev)
+            if isinstance(note, str):
+                result["notes"].append(note)
             if expect:
                 self.dev.wait_for_activity(expect)
             st = self.dev.state()
@@ -108,6 +110,12 @@ class Runner:
                 f"| {r['n']} | {r['name']} | {'PASS' if r['ok'] else '**FAIL**'} | {shot} | "
                 f"{st.free_heap if st else '-'} | {st.max_alloc if st else '-'} | {notes} |"
             )
+        perf = getattr(self.dev, "perf", None)
+        if perf:
+            lines += ["", "## Timing (press to screen finished updating)", "",
+                      "| Action | Median | Runs |", "|---|---|---|"]
+            for label, med, samples in perf:
+                lines.append(f"| {label} | {med:.0f} ms | {', '.join(f'{x:.0f}' for x in samples)} |")
         path = self.out / "report.md"
         path.write_text("\n".join(lines) + "\n", encoding="utf-8")
         return path

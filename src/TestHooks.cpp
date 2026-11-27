@@ -125,6 +125,9 @@ bool handleGoto(const char* screen) {
     activityManager.goToDictionary();
   } else if (strcmp(screen, "Plugins") == 0) {
     activityManager.goToPlugins(false);
+  } else if (strcmp(screen, "Ebooks") == 0) {
+    // Home's Library tile: the Midad account catalog, or sign-in if not paired.
+    activityManager.goToFouladEbooks();
   } else if (strcmp(screen, "Quran") == 0) {
     // Same extraction the Apps tile does, without flipping the Quran toggle.
     if (!QuranBook::ensureExtracted()) {
