@@ -3146,6 +3146,9 @@ void EpubReaderActivity::renderContents(std::unique_ptr<Page> page, const int or
     }
   } else {
     if (needsAnyGrayscale) {
+      // An overlay snapshot still held is of the page being replaced; the grayscale
+      // pass needs the BW buffer, and render() re-takes the snapshot after the page.
+      discardOverlayPage();
       if (!renderer.storeBwBuffer()) {
         LOG_ERR("ERS", "Failed to store BW buffer for grayscale render; skipping grayscale this page");
         if (absoluteImageGrayscale) renderer.setRenderMode(GfxRenderer::BW);

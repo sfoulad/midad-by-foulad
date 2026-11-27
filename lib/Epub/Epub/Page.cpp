@@ -6,6 +6,8 @@
 #include <Serialization.h>
 #include <Utf8.h>
 
+#include <algorithm>
+
 namespace {
 
 template <typename Predicate>
@@ -33,12 +35,26 @@ void renderBoxBackgrounds(const std::vector<std::unique_ptr<PageElement>>& eleme
 void drawBorderEdge(const GfxRenderer& renderer, const int x, const int y, const int length, const CssBorderSide& side,
                     const bool horizontal) {
   const int thickness = side.width;
+  // Clipped to the screen: a box laid out flush with the viewport edge can round
+  // one pixel past it, and an unclipped strip then writes outside the panel.
+  const int screenW = renderer.getScreenWidth();
+  const int screenH = renderer.getScreenHeight();
   const auto strip = [&](const int offset, const int along, const int span, const int depth) {
-    if (horizontal) {
-      renderer.fillRect(x + along, y + offset, span, depth, true);
-    } else {
-      renderer.fillRect(x + offset, y + along, depth, span, true);
+    int rx = horizontal ? x + along : x + offset;
+    int ry = horizontal ? y + offset : y + along;
+    int rw = horizontal ? span : depth;
+    int rh = horizontal ? depth : span;
+    if (rx < 0) {
+      rw += rx;
+      rx = 0;
     }
+    if (ry < 0) {
+      rh += ry;
+      ry = 0;
+    }
+    rw = std::min(rw, screenW - rx);
+    rh = std::min(rh, screenH - ry);
+    if (rw > 0 && rh > 0) renderer.fillRect(rx, ry, rw, rh, true);
   };
   switch (side.style) {
     case CssBorderStyle::Double:

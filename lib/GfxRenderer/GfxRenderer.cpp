@@ -604,10 +604,19 @@ static void renderCharUpscaled(const GfxRenderer& renderer, GfxRenderer::RenderM
   }
 }
 
+// Invisible Unicode format characters: zero-width space/joiners, bidi marks,
+// embeddings, overrides and isolates, word joiner, BOM. They carry no glyph in
+// any font; shaping has already consumed them, so there is nothing to draw.
+static constexpr bool isInvisibleFormatChar(const uint32_t cp) {
+  return (cp >= 0x200B && cp <= 0x200F) || (cp >= 0x202A && cp <= 0x202E) || (cp >= 0x2060 && cp <= 0x2064) ||
+         (cp >= 0x2066 && cp <= 0x2069) || cp == 0xFEFF;
+}
+
 template <TextRotation rotation = TextRotation::None>
 static void renderCharImpl(const GfxRenderer& renderer, GfxRenderer::RenderMode renderMode,
                            const EpdFontFamily& fontFamily, const uint32_t cp, int cursorX, int cursorY,
                            const bool pixelState, const EpdFontFamily::Style style) {
+  if (isInvisibleFormatChar(cp)) return;
   if (renderer.grayPlanesAreAbsolute()) renderMode = GfxRenderer::BW;
   EpdGlyph solidFallback;
   const EpdGlyph* glyph = fontFamily.getGlyphMetrics(cp, solidFallback, style);
