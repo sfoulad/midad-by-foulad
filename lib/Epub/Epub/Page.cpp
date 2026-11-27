@@ -155,7 +155,11 @@ void PageHorizontalRule::render(GfxRenderer& renderer, const int fontId, const i
     return;
   }
 
-  renderer.drawLine(xPos + xOffset, yPos + yOffset, xPos + xOffset + width - 1, yPos + yOffset, thickness, true);
+  // Clipped to the screen: a full-width rule's thick line otherwise reaches one
+  // pixel past the edge (seen in landscape CCW on the Quran's surah headers).
+  const int x0 = std::max(0, xPos + xOffset);
+  const int x1 = std::min(xPos + xOffset + width - 1, renderer.getScreenWidth() - 1);
+  if (x1 >= x0) renderer.drawLine(x0, yPos + yOffset, x1, yPos + yOffset, thickness, true);
 }
 
 bool PageHorizontalRule::serialize(HalFile& file) {

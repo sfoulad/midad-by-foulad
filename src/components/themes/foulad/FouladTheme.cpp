@@ -419,8 +419,14 @@ void FouladTheme::drawRecentBookCover(GfxRenderer& renderer, Rect rect, const st
     char leftBuf[24];
     formatReadingDuration(heroReadSeconds, readBuf, sizeof(readBuf));
     if (heroEstLeftSeconds > 0 && pct < 100) {
-      leftBuf[0] = '~';
-      formatReadingDuration(heroEstLeftSeconds, leftBuf + 1, sizeof(leftBuf) - 1);
+      // "~" marks the estimate; in Arabic/Persian the bidi pass would strand it
+      // between the digits and the unit, and the column label already says it.
+      if (I18N.isRtl()) {
+        formatReadingDuration(heroEstLeftSeconds, leftBuf, sizeof(leftBuf));
+      } else {
+        leftBuf[0] = '~';
+        formatReadingDuration(heroEstLeftSeconds, leftBuf + 1, sizeof(leftBuf) - 1);
+      }
     } else {
       snprintf(leftBuf, sizeof(leftBuf), "-");
     }

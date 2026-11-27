@@ -4,8 +4,8 @@
 #include <GfxRenderer.h>
 #include <Logging.h>
 #include <Memory.h>
-#include <ScriptDetector.h>
 #include <MemoryManager.h>
+#include <ScriptDetector.h>
 #include <Serialization.h>
 
 #include <algorithm>
@@ -350,7 +350,8 @@ void TextBlock::render(const GfxRenderer& renderer, const int sectionFontId, con
 
   const auto flushDecoration = [&](DecorationLineTracker& line) {
     if (line.active()) {
-      renderer.drawLine(line.startX, line.yPos, line.endX, line.yPos, 2, true);
+      renderer.drawLine(line.startX, line.yPos, std::min<int>(line.endX, renderer.getScreenWidth() - 1), line.yPos, 2,
+                        true);
       line.reset();
     }
   };
