@@ -75,7 +75,7 @@ void printState() {
   logSerial.printf(
       "STATE: activity=%s heap=%u maxAlloc=%u minHeap=%u w=%u h=%u sw=%d sh=%d uptime=%lu "
       "mac=%02x:%02x:%02x:%02x:%02x:%02x\n",
-      activityManager.currentActivityDebugName(), static_cast<unsigned>(ESP.getFreeHeap()),
+      activityManager.currentActivityName(), static_cast<unsigned>(ESP.getFreeHeap()),
       static_cast<unsigned>(ESP.getMaxAllocHeap()), static_cast<unsigned>(ESP.getMinFreeHeap()),
       static_cast<unsigned>(display.getDisplayWidth()), static_cast<unsigned>(display.getDisplayHeight()),
       renderer.getScreenWidth(), renderer.getScreenHeight(), millis(), static_cast<unsigned>(mac & 0xFF),

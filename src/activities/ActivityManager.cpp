@@ -556,6 +556,10 @@ const char* ActivityManager::currentActivityDebugName() const {
   return currentActivity ? currentActivity->activityDebugName() : "none";
 }
 
+const char* ActivityManager::currentActivityName() const {
+  return currentActivity ? currentActivity->name.c_str() : "none";
+}
+
 bool ActivityManager::isReaderActivity() const {
   return std::any_of(stackActivities.begin(), stackActivities.end(),
                      [](const auto& activity) { return activity->isReaderActivity(); }) ||

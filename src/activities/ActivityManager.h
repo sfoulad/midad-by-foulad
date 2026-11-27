@@ -183,6 +183,8 @@ class ActivityManager {
   bool preventAutoSleep() const;
   bool requiresExclusiveStorageLoop() const;
   const char* currentActivityDebugName() const;
+  // Name passed to the Activity constructor ("Home", "FileBrowser", ...).
+  const char* currentActivityName() const;
   bool isReaderActivity() const;
   // Bluetooth page turner (lib/BlePageTurner): the book in front, whether it has painted a page, and
   // a page or chapter turn from a remote. False when no book in front took the turn.
