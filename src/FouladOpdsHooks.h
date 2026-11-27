@@ -23,7 +23,7 @@ namespace FouladOpdsHooks {
 // Registers this device and flushes any locally-accumulated reading stats/
 // crash report/debug log/device stats for the Foulad eBooks account. Called
 // once per WiFi connect. KOReader Sync's flush runs unconditionally (its
-// server is independently configured, not necessarily midad.one); everything
+// server is independently configured, not necessarily Midad Core); everything
 // else no-ops when `server` isn't Foulad eBooks.
 void reportDeviceTrackingOnConnect(const OpdsServer& server);
 

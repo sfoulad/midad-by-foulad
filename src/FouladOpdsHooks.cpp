@@ -16,7 +16,7 @@ namespace FouladOpdsHooks {
 void reportDeviceTrackingOnConnect(const OpdsServer& server) {
   // Not gated on server.url below like the rest of this function: KOReader
   // Sync's server is independently configured (any KOSync-compatible host,
-  // not necessarily midad.one), so this is worth attempting on WiFi coming up
+  // not necessarily Midad Core), so this is worth attempting on WiFi coming up
   // for ANY OPDS server, Foulad eBooks or not.
   FouladDeviceTracking::flushPendingKOReaderSync();
 

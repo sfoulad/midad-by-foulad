@@ -43,13 +43,22 @@ TEST(FouladCoreEndpoints, RecognisesEveryCoreSurface) {
   }
 }
 
-TEST(FouladCoreEndpoints, StillRecognisesTheOlderHosts) {
-  // A device paired before Core has the old URL on its SD card and keeps using it
-  // until the store migration rewrites it -- which only happens for a URL this
-  // function already accepts.
-  EXPECT_TRUE(isFouladEbooksUrl("http://midad.one/opds"));
-  EXPECT_TRUE(isFouladEbooksUrl("https://midad.one/opds/books/1/download"));
-  EXPECT_TRUE(isFouladEbooksUrl("http://foulad.one/opds"));
+TEST(FouladCoreEndpoints, RetiredHostsAreNotMidad) {
+  // The retired Laravel hosts never receive the device serial or credential.
+  EXPECT_FALSE(isFouladEbooksUrl("http://midad.one/opds"));
+  EXPECT_FALSE(isFouladEbooksUrl("https://midad.one/opds/books/1/download"));
+  EXPECT_FALSE(isFouladEbooksUrl("http://foulad.one/opds"));
+}
+
+TEST(FouladCoreEndpoints, RetiredHostsAreRecognisedForRemoval) {
+  EXPECT_TRUE(isRetiredMidadUrl("http://midad.one/opds"));
+  EXPECT_TRUE(isRetiredMidadUrl("https://MIDAD.ONE:443/opds"));
+  EXPECT_TRUE(isRetiredMidadUrl("http://user:pass@foulad.one/opds"));
+  EXPECT_FALSE(isRetiredMidadUrl("https://api.midad.one/opds"));
+  EXPECT_FALSE(isRetiredMidadUrl("https://midad.one.attacker.example/opds"));
+  EXPECT_FALSE(isRetiredMidadUrl("https://notmidad.one/opds"));
+  EXPECT_FALSE(isRetiredMidadUrl("https://opds.example.org/catalog"));
+  EXPECT_FALSE(isRetiredMidadUrl(""));
 }
 
 TEST(FouladCoreEndpoints, HostMatchIsWholeHostNotSubstring) {

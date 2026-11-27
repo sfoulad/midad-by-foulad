@@ -55,34 +55,17 @@ bool OpdsServerStore::fromJson(JsonVariantConst doc) {
       headerIndex++;
     }
 
-    // Normalise a stored Midad catalog URL to whatever the current constant is.
-    //
-    // Originally this only swapped the host for the Midad rename. That was not
-    // enough the moment the scheme changed too: every device in the field has
-    // "http://midad.one/opds" on its SD card, and this entry -- not the constant --
-    // is what requests use. Worse, "is this account set up?" is decided by comparing
-    // it against FOULAD_EBOOKS_URL (goToFouladEbooks, the reader's sync gating, the
-    // Settings login row), so a scheme change alone would make every existing device
-    // conclude it was signed out and demand a fresh QR scan.
-    //
-    // Replacing the whole URL rather than patching pieces means the next change --
-    // host, scheme, path -- needs no new migration. isFouladEbooksUrl() matches both
-    // the current and pre-rename hosts, which is why FOULAD_EBOOKS_LEGACY_HOST still
-    // has to exist even though nothing calls foulad.one any more: without it these
-    // entries stop being recognised as ours and never get rewritten at all.
-    //
-    // Credential, token flag and account are untouched -- same server, same account,
-    // different address.
-    if (!server.url.empty() && server.url != FOULAD_EBOOKS_URL && isFouladEbooksUrl(server.url)) {
-      LOG_INF("OPS", "Migrated stored catalog URL: %s -> %s", server.url.c_str(), FOULAD_EBOOKS_URL);
-      server.url = FOULAD_EBOOKS_URL;
-      server.name = FOULAD_EBOOKS_NAME;
+    // An entry on the retired server is dropped, not rewritten: its credential
+    // was issued there and Core rejects it, and an http:// entry would otherwise
+    // keep offering an unencrypted login. The device signs in again with QR.
+    if (isRetiredMidadUrl(server.url)) {
+      LOG_INF("OPS", "Removed catalog entry on the retired Midad server: %s", server.url.c_str());
       needsResave = true;
+      continue;
     }
 
-    // Two entries can normalise onto the same URL -- an http one from before the
-    // switch alongside an https one added by signing in again. Collapse them here
-    // rather than leaving the list showing the same server twice. The credential
+    // Two entries with the same URL (an older file written before addServer()
+    // replaced in place) collapse here rather than listing the server twice. The credential
     // wins over an empty one; otherwise the first entry stands, since both describe
     // the same account on the same server.
     const auto twin =
@@ -111,10 +94,7 @@ bool OpdsServerStore::fromJson(JsonVariantConst doc) {
 
 bool OpdsServerStore::addServer(const OpdsServer& server) {
   // Signing in to a server already present replaces its entry rather than adding a
-  // twin. Without this, every re-sign-in appended: a device that had
-  // http://midad.one/opds stored and then signed in again after the switch to https
-  // ended up listing Midad twice, one per scheme, with no way to tell which the rest
-  // of the app was using.
+  // twin, so re-signing in never lists the same server twice.
   const auto existing =
       std::find_if(servers.begin(), servers.end(), [&](const OpdsServer& s) { return s.url == server.url; });
   if (existing != servers.end()) {

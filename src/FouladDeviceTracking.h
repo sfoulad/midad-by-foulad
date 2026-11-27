@@ -30,7 +30,7 @@ bool wifiConnected();
 // KOReaderCredentialStore.h) -- reading never keeps WiFi connected, so this is
 // the reliable moment for it. Uses KOReaderCredentialStore's own credentials, not the Foulad
 // eBooks ones passed to every other function here: KOReader Sync's server can
-// be any KOSync-compatible host, not just midad.one. No-op when nothing is
+// be any KOSync-compatible host, not just Midad. No-op when nothing is
 // queued, WiFi is down, or credentials were cleared since queueing (the queue
 // entry is dropped in that last case rather than retried forever).
 void flushPendingKOReaderSync();

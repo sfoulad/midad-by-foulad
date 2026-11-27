@@ -35,10 +35,9 @@ inline bool isNewsBookPath(const std::string_view path) { return path.rfind("/Ne
 
 // Font-conversion relay endpoint (Settings/File Transfer portal -> Fonts ->
 // Convert a Font): the device uploads a raw TTF/OTF plus a language choice,
-// the legacy host converts it into the device's .cpfont SD-format (4 sizes)
-// and responds with download URLs. Open endpoint, no auth -- rate-limited
-// server-side. Stays on the legacy host deliberately: the converter is a Python
-// service, so Core has no equivalent and will not gain one.
+// Core relays it to the converter service, which returns the device's .cpfont
+// SD-format (4 sizes) as download URLs. Open endpoint, no auth -- rate-limited
+// server-side. POST only.
 constexpr char FOULAD_EBOOKS_FONT_CONVERT_URL[] = "https://api.midad.one/api/fonts/convert";
 
 // QR-code sign-in (see FouladDeviceLogin.h). Unauthenticated JSON POSTs, no
@@ -61,12 +60,6 @@ constexpr char FOULAD_EBOOKS_DEVICE_LOGIN_POLL_URL[] = "https://api.midad.one/de
 // Answers 204 on success and 401 when the token is already dead.
 constexpr char FOULAD_EBOOKS_DEVICE_SIGNOUT_URL[] = "https://api.midad.one/device-login/self-revoke";
 
-// Crash-report upload. Legacy, like reading-position above and for the same
-// reason: the route lives on midad.one and was never carried over to Core, so
-// building it from FOULAD_EBOOKS_URL (now api.midad.one) addressed a host that
-// has no such endpoint and 404'd every time. Core replaces it with
-// /devices/v1/logs; repointed here rather than removed so crash diagnostics keep
-// working in the meantime.
 // Core device telemetry (R18, live 2026-09-04, contract version
 // c1173627-bcb9-47d3-8f78-8c5f6e5672eb). Both take the device credential as Basic
 // auth and both go over the PINNED wolfSSL transport, never the certificate
@@ -86,31 +79,17 @@ constexpr char FOULAD_CORE_LOGS_URL[] = "https://api.midad.one/devices/v1/logs";
 // Server-side cap; a larger body is rejected 413 before it is read.
 constexpr size_t FOULAD_CORE_LOG_MAX_BYTES = 65536;
 
-// Midad's own hosts. Matched on the host rather than on a
-// URL prefix because the requests that must carry the device serial header are
-// spread across several path roots -- /opds/*, /books/{id}/download, /xtc, cover
-// images -- and the acquisition/cover links additionally arrive as absolute URLs
-// straight out of the feed (some carrying ?signature=), so no single prefix
-// covers them. Kept scheme-agnostic so a legacy http:// entry still on an SD card
-// is recognised until OpdsServerStore::fromJson rewrites it.
-constexpr char FOULAD_EBOOKS_HOST[] = "midad.one";
-
-// Midad Core's API host. A separate hostname from the site above, not a path on
-// it, so recognising only FOULAD_EBOOKS_HOST would silently drop the device
-// serial header from every catalog, cover and download request and leave remote
-// removal reporting nothing.
+// Midad Core's API host: the only host that receives this device's serial and
+// credential. Matched on the host rather than a URL prefix because the requests
+// that carry the serial span several path roots and the acquisition/cover links
+// arrive as absolute URLs straight out of the feed.
 constexpr char FOULAD_CORE_HOST[] = "api.midad.one";
 
-// The pre-rename host. Every device paired before Midad has "http://foulad.one/opds"
-// written into its own OpdsServerStore entry, and that entry -- not the constant above
-// -- is what its requests actually use until the migration in OpdsServerStore::fromJson
-// rewrites it. Between an update landing and that rewrite (and for any absolute feed
-// link still carrying the old host), requests must keep being recognised as ours, or
-// they silently lose the device-serial header and remote removal stops working for
-// them. foulad.one redirects to midad.one server-side, so both resolve.
-//
-// Removable once no device in the field predates the rename -- not before.
-constexpr char FOULAD_EBOOKS_LEGACY_HOST[] = "foulad.one";
+// Hosts of the retired Laravel server, before and after the Midad rename. Nothing
+// is requested from them; a stored catalog entry on either is deleted on load (see
+// OpdsServerStore), since its credential was issued by that server and Core never
+// accepts it.
+constexpr const char* RETIRED_MIDAD_HOSTS[] = {"midad.one", "foulad.one"};
 
 // Case-insensitive hostname compare, per RFC 3986.
 constexpr bool hostEquals(std::string_view host, std::string_view expected) {
@@ -122,16 +101,12 @@ constexpr bool hostEquals(std::string_view host, std::string_view expected) {
   return true;
 }
 
-// True when `url` targets Midad, under either its current or pre-rename host. Used
-// to decide whether a request may
-// carry this device's serial: a third-party OPDS server the user added must
-// never receive it, so anything that is not this host is excluded by default.
-//
-// string_view only -- this never reaches a C API, so the non-null-terminated
-// substrings taken below are safe (see CLAUDE.md on string_view).
-constexpr bool isFouladEbooksUrl(std::string_view url) {
+// Bare hostname of `url` (userinfo and port removed), or empty when there is no
+// scheme. string_view only -- this never reaches a C API, so the
+// non-null-terminated substrings taken here are safe (see CLAUDE.md).
+constexpr std::string_view urlHost(std::string_view url) {
   const auto schemeEnd = url.find("://");
-  if (schemeEnd == std::string_view::npos) return false;
+  if (schemeEnd == std::string_view::npos) return {};
   url.remove_prefix(schemeEnd + 3);
 
   // Authority runs to the first '/', '?' or '#'.
@@ -143,10 +118,20 @@ constexpr bool isFouladEbooksUrl(std::string_view url) {
   if (at != std::string_view::npos) host.remove_prefix(at + 1);
   const auto colon = host.find(':');
   if (colon != std::string_view::npos) host = host.substr(0, colon);
+  return host;
+}
 
-  // Hostnames are case-insensitive per RFC 3986; ours are lowercase in practice,
-  // but a mismatch here would silently disable revocation rather than fail
-  // loudly, so don't rely on that.
-  return hostEquals(host, FOULAD_CORE_HOST) || hostEquals(host, FOULAD_EBOOKS_HOST) ||
-         hostEquals(host, FOULAD_EBOOKS_LEGACY_HOST);
+// True when `url` targets Midad Core. Used to decide whether a request may carry
+// this device's serial: a third-party OPDS server the user added must never
+// receive it. Case-insensitive, since a mismatch would silently disable
+// revocation rather than fail loudly.
+constexpr bool isFouladEbooksUrl(std::string_view url) { return hostEquals(urlHost(url), FOULAD_CORE_HOST); }
+
+// True for a URL on the retired Laravel server's hosts (any scheme).
+constexpr bool isRetiredMidadUrl(std::string_view url) {
+  const auto host = urlHost(url);
+  for (const char* retired : RETIRED_MIDAD_HOSTS) {
+    if (hostEquals(host, retired)) return true;
+  }
+  return false;
 }
