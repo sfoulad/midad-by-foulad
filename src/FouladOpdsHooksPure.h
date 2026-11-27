@@ -11,8 +11,9 @@
 // FouladOpdsHooks.h so callers only ever need to include that one header.
 namespace FouladOpdsHooks {
 
-// Midad Core writes each book entry's <id> as "urn:midad-core:opds:book:<uuid>";
-// the uuid is the {ref} of Core's resume-position endpoint. Returns "" for any
+// Midad Core writes a book entry's <id> as "urn:midad-core:opds:book:<uuid>"
+// (Store) or "urn:midad-core:opds:library-item:<uuid>" (My Library); the uuid
+// is the {ref} of Core's resume-position endpoint. Returns "" for any
 // other id (navigation and feed entries, a third-party OPDS server's own
 // convention, a malformed uuid) so callers treat it as "no Midad book id".
 std::string extractFouladBookId(const std::string& entryId);

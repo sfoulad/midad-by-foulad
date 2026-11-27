@@ -3,23 +3,32 @@
 #include "FouladOpdsHooksPure.h"
 
 #include <cctype>
+#include <cstring>
 
 #include "FouladEbooksConfig.h"
 
 namespace FouladOpdsHooks {
 
 std::string extractFouladBookId(const std::string& entryId) {
-  // Core book entries are "urn:midad-core:opds:book:<uuid>"; the uuid is the
-  // {ref} Core's resume-position endpoint takes. The prefix is checked, not just
-  // the shape of the tail: a navigation or feed entry in another namespace must
+  // Core book entries carry a uuid: "urn:midad-core:opds:book:<uuid>" in the
+  // Store and "urn:midad-core:opds:library-item:<uuid>" in My Library. Either
+  // uuid is the {ref} Core's resume-position endpoint takes. The prefix is
+  // checked, not just the shape of the tail: a navigation or feed entry must
   // never be mistaken for a book, or its position would overwrite an unrelated
-  // book's. Anything that is not a Core book entry returns "".
-  static constexpr char kBookPrefix[] = "urn:midad-core:opds:book:";
-  static constexpr size_t kBookPrefixLen = sizeof(kBookPrefix) - 1;
+  // book's. Anything else returns "".
+  static constexpr const char* kBookPrefixes[] = {"urn:midad-core:opds:book:", "urn:midad-core:opds:library-item:"};
   static constexpr size_t kUuidLen = 36;
-  if (entryId.compare(0, kBookPrefixLen, kBookPrefix) != 0) return "";
+  size_t prefixLen = 0;
+  for (const char* prefix : kBookPrefixes) {
+    const size_t len = strlen(prefix);
+    if (entryId.compare(0, len, prefix) == 0) {
+      prefixLen = len;
+      break;
+    }
+  }
+  if (prefixLen == 0) return "";
 
-  const std::string tail = entryId.substr(kBookPrefixLen);
+  const std::string tail = entryId.substr(prefixLen);
   if (tail.size() != kUuidLen) return "";
   for (size_t i = 0; i < tail.size(); ++i) {
     const char c = tail[i];

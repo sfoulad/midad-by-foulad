@@ -8,6 +8,13 @@ TEST(ExtractFouladBookId, CoreBookEntryReturnsItsUuid) {
             "8540fe02-9889-5209-9a6e-af131b47bcb2");
 }
 
+TEST(ExtractFouladBookId, LibraryItemReturnsItsUuid) {
+  EXPECT_EQ(
+      FouladOpdsHooks::extractFouladBookId("urn:midad-core:opds:library-item:f3d25cba-7568-40ee-b12f-785f41c0358d"),
+      "f3d25cba-7568-40ee-b12f-785f41c0358d");
+  EXPECT_EQ(FouladOpdsHooks::extractFouladBookId("urn:midad-core:opds:library:all"), "");
+}
+
 TEST(ExtractFouladBookId, NavigationEntryIsRejected) {
   // A feed/navigation entry must never be parsed as a book id, or its position
   // would overwrite an unrelated book's.
