@@ -32,6 +32,14 @@ class HalFile {
   explicit operator bool() const { return handle_ != nullptr; }
 
   bool seek(size_t pos) { return handle_ != nullptr && std::fseek(handle_, static_cast<long>(pos), SEEK_SET) == 0; }
+  size_t size() {
+    if (handle_ == nullptr) return 0;
+    const long here = std::ftell(handle_);
+    std::fseek(handle_, 0, SEEK_END);
+    const long end = std::ftell(handle_);
+    std::fseek(handle_, here, SEEK_SET);
+    return end < 0 ? 0 : static_cast<size_t>(end);
+  }
   bool seekCur(int64_t offset) {
     return handle_ != nullptr && std::fseek(handle_, static_cast<long>(offset), SEEK_CUR) == 0;
   }

@@ -20,8 +20,8 @@
 
 #include "CrossPointSettings.h"
 #include "CrossPointState.h"
-#include "HomeCoverBudget.h"
 #include "HapticFeedback.h"
+#include "HomeCoverBudget.h"
 #include "MappedInputManager.h"
 #include "RecentBooksStore.h"
 #include "SilentRestart.h"
@@ -185,7 +185,10 @@ void HomeActivity::loadRecentCovers(int coverHeight) {
     // Same "is this cache usable?" decision as before, but it now names WHY a
     // thumb was rejected (missing / corrupt / marker / wrong size) in the log
     // instead of collapsing every cause into the same silent placeholder.
-    if (CoverThumbs::isUsableThumb(thumbPath, coverHeight) || CoverThumbs::wasAttemptedThisBoot(thumbPath)) continue;
+    if (CoverThumbs::isUsableThumb(thumbPath, coverHeight) || CoverThumbs::wasAttemptedThisBoot(thumbPath) ||
+        CoverThumbs::isNoCoverMarker(thumbPath)) {
+      continue;
+    }
     anyToGenerate = true;
     if (!Storage.exists(thumbPath.c_str())) anyNeverAttempted = true;
   }
@@ -248,12 +251,12 @@ void HomeActivity::loadRecentCovers(int coverHeight) {
     }
     if (!book.coverBmpPath.empty()) {
       std::string coverPath = UITheme::getCoverThumbPath(book.coverBmpPath, coverHeight);
-      // isUsableThumb (not a plain existence check) so a stale marker from a
-      // PRIOR failed attempt doesn't permanently block a retry once the
-      // underlying failure is fixed; CoverThumbs bounds those retries to once
-      // per boot so a genuinely coverless book doesn't re-attempt (and re-show
-      // the loading popup) on every Home entry.
-      if (!CoverThumbs::isUsableThumb(coverPath, coverHeight) && !CoverThumbs::wasAttemptedThisBoot(coverPath)) {
+      // isUsableThumb (not a plain existence check) so a PRIOR failed attempt
+      // doesn't permanently block a retry once the underlying failure is fixed;
+      // CoverThumbs bounds those retries to once per boot. A book with no cover
+      // anywhere carries the empty no-cover marker and is skipped outright.
+      if (!CoverThumbs::isUsableThumb(coverPath, coverHeight) && !CoverThumbs::wasAttemptedThisBoot(coverPath) &&
+          !CoverThumbs::isNoCoverMarker(coverPath)) {
         CoverThumbs::markAttempted(coverPath);
         // If epub/txt/md, try to load the metadata for title/author and cover
         if (FsHelpers::hasReflowableBookExtension(book.path)) {

@@ -17,13 +17,12 @@
 #include <freertos/FreeRTOS.h>
 #include <freertos/semphr.h>
 
+#include <algorithm>
 #include <cstdlib>
 #include <cstring>
 #include <string_view>
-#include <vector>
-
-#include <algorithm>
 #include <unordered_map>
+#include <vector>
 
 #include "Epub/parsers/ContainerParser.h"
 #include "Epub/parsers/ContentOpfParser.h"
@@ -951,6 +950,12 @@ bool Epub::generateThumbBmp(int height) const {
   HEAP_TRACE_SCOPE("EPUB.generateThumbBmp");
   const std::string thumbPath = getThumbBmpPath(height);
   if (Storage.exists(thumbPath.c_str())) {
+    // A zero-length file is the "no cover anywhere" marker generateThumbFromExternalCover()
+    // leaves, so Home stops re-parsing the book on every visit. Clearing the cache retries.
+    {
+      HalFile marker;
+      if (Storage.openFileForRead("EBP", thumbPath, marker) && marker.size() == 0) return false;
+    }
     // Already generated -- but confirm it's a complete, well-formed BMP first. A partial file
     // left behind by an interrupted write (power loss mid-generation) would otherwise look
     // "already generated" forever and never get a chance to regenerate.
@@ -997,7 +1002,8 @@ bool Epub::generateThumbBmpFromSource(int height) {
 bool Epub::generateThumbBmpForCover(int height, const std::string& coverImageHref) const {
   if (coverImageHref.empty()) {
     LOG_DBG("EBP", "No known cover image for thumbnail");
-    return false;
+    if (Txt::isTxtOrMd(filepath)) return false;
+    return generateThumbFromExternalCover(height, /*noEmbeddedCover=*/true);
   }
 
   if (Txt::isTxtOrMd(filepath)) {
@@ -1072,14 +1078,21 @@ bool Epub::generateThumbBmpForCover(int height, const std::string& coverImageHre
     LOG_ERR("EBP", "Cover image is not a supported format, skipping thumbnail");
   }
 
-  // No usable embedded cover. Fall back to an externally-supplied cover (the Foulad
-  // eBooks catalog cover saved next to the book at download time) so books without
-  // embedded art still get a thumbnail. The catalog serves either JPEG or PNG covers
-  // (see OpdsCoverCache's own PNG/JPEG sniff), saved under a matching
+  return generateThumbFromExternalCover(height, /*noEmbeddedCover=*/false);
+}
+
+// No usable embedded cover: fall back to the catalog cover saved next to the book
+// at download time, so books without embedded art still get a thumbnail. When the
+// book has no cover anywhere it writes an empty BMP, the marker that stops Home
+// retrying; a conversion that failed (possibly for lack of heap) leaves no marker.
+bool Epub::generateThumbFromExternalCover(const int height, const bool noEmbeddedCover) const {
+  bool anyExternal = false;
+  // The catalog serves either JPEG or PNG covers, saved under a matching
   // extension -- try both rather than assuming JPEG.
   for (const bool png : {false, true}) {
     const std::string externalCover = getExternalCoverPath(png);
     if (!Storage.exists(externalCover.c_str())) continue;
+    anyExternal = true;
 
     HalFile coverFile;
     HalFile thumbBmp;
@@ -1100,9 +1113,10 @@ bool Epub::generateThumbBmpForCover(int height, const std::string& coverImageHre
     }
   }
 
-  // Write an empty bmp file to avoid generation attempts in the future
-  HalFile thumbBmp;
-  Storage.openFileForWrite("EBP", getThumbBmpPath(height), thumbBmp);
+  if (noEmbeddedCover && !anyExternal) {
+    HalFile marker;
+    Storage.openFileForWrite("EBP", getThumbBmpPath(height), marker);
+  }
   return false;
 }
 

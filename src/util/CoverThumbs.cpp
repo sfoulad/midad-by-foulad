@@ -120,4 +120,9 @@ void reportFault(const char* module, const CoverDiag::Fault fault, const std::st
   diagLog(std::string(buf) + thumbPath);
 }
 
+bool isNoCoverMarker(const std::string& thumbPath) {
+  HalFile file;
+  return Storage.openFileForRead("COVER", thumbPath, file) && file.size() == 0;
+}
+
 }  // namespace CoverThumbs

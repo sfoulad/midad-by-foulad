@@ -54,6 +54,10 @@ CoverDiag::Fault probeThumb(const std::string& thumbPath, int expectedHeight, ch
 // corrupt, or empty-marker file.
 bool isUsableThumb(const std::string& thumbPath, int expectedHeight);
 
+// True for the zero-length thumb Epub writes when a book has no cover anywhere
+// (embedded or catalog): nothing to generate, so callers skip it.
+bool isNoCoverMarker(const std::string& thumbPath);
+
 // The one greppable line a cover failure leaves behind, so the next report can
 // be read off a serial capture instead of guessed at from a photo:
 //   [COVER] MISSING-COVER /.crosspoint/epub_123/thumb_300.bmp want=300 (...)
