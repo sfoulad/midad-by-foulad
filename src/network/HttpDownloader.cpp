@@ -734,7 +734,8 @@ bool parseContentRange(const std::string& value, size_t& outStart, size_t& outEn
 HttpDownloader::DownloadError runGetVerified(const std::string& startUrl, const std::string& username,
                                              const std::string& password, Sink& sink, const char* anchorsPem,
                                              const char* rangeHeader = nullptr, size_t* outRangeStart = nullptr,
-                                             size_t* outRangeEnd = nullptr, size_t* outRangeTotal = nullptr) {
+                                             size_t* outRangeEnd = nullptr, size_t* outRangeTotal = nullptr,
+                                             std::string* outFinalUrl = nullptr) {
   setLastFailure(HttpDownloader::FailStage::NONE, 0);
   WifiPowerSaveGuard psGuard;
 
@@ -996,6 +997,7 @@ HttpDownloader::DownloadError runGetVerified(const std::string& startUrl, const 
       return HttpDownloader::HTTP_ERROR;
     }
     if (keepAlive && serverCloses) dropKeepAliveVerified();
+    if (outFinalUrl) *outFinalUrl = url;
     return HttpDownloader::OK;
   }
 
@@ -1722,6 +1724,17 @@ HttpDownloader::DownloadError runDownloadRangedVerified(const std::string& url, 
   bool haveTotal = false;
   uint32_t minMaxAlloc = ESP.getMaxAllocHeap();
 
+  // A Midad book URL redirects every request to a short-lived storage link on
+  // another host. Following that redirect per chunk alternates two origins and
+  // the single kept-alive session reconnects every time (two handshakes per
+  // 4 KB). After the first chunk, fetch straight from the redirect target; on
+  // any failure fall back to the original URL, which mints a fresh link.
+  std::string fetchUrl = url;
+  std::string fetchUser = username;
+  std::string fetchPass = password;
+  HttpUrlParts startParts;
+  const bool startParsed = parseHttpUrl(url, startParts);
+
   while (!haveTotal || offset < total) {
     if (cancelFlag && *cancelFlag) {
       Storage.remove(tmpPath.c_str());
@@ -1737,6 +1750,11 @@ HttpDownloader::DownloadError runDownloadRangedVerified(const std::string& url, 
     HttpDownloader::DownloadError r = HttpDownloader::HTTP_ERROR;
 
     for (int attempt = 0; attempt <= RANGE_MAX_CHUNK_RETRIES; ++attempt) {
+      if (attempt > 0 && fetchUrl != url) {
+        fetchUrl = url;
+        fetchUser = username;
+        fetchPass = password;
+      }
       staged = 0;
       Sink sink;
       sink.write = [&chunk, &staged](const uint8_t* data, const size_t len) {
@@ -1745,8 +1763,27 @@ HttpDownloader::DownloadError runDownloadRangedVerified(const std::string& url, 
         staged += len;
         return true;
       };
-      r = runGetVerified(url, username, password, sink, anchorsPem, rangeHeader, &cStart, &cEnd, &cTotal);
-      if (r == HttpDownloader::OK) break;
+      std::string servedFrom;
+      r = runGetVerified(fetchUrl, fetchUser, fetchPass, sink, anchorsPem, rangeHeader, &cStart, &cEnd, &cTotal,
+                         &servedFrom);
+      if (r == HttpDownloader::OK) {
+        if (!servedFrom.empty() && servedFrom != fetchUrl) {
+          HttpUrlParts servedParts;
+          const bool sameOrigin = startParsed && parseHttpUrl(servedFrom, servedParts) &&
+                                  servedParts.host == startParts.host && servedParts.port == startParts.port;
+          if (fetchUrl == url) {
+            LOG_INF("HTTP", "ranged: remaining chunks straight from the redirect target (%s origin)",
+                    sameOrigin ? "same" : "other");
+          }
+          fetchUrl = servedFrom;
+          if (!sameOrigin) {
+            // Credentials stay with the starting origin, as on any redirect.
+            fetchUser.clear();
+            fetchPass.clear();
+          }
+        }
+        break;
+      }
     }
 
     if (r != HttpDownloader::OK) {
