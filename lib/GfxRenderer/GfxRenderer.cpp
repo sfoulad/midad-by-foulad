@@ -729,7 +729,9 @@ void GfxRenderer::drawPixel(const int x, const int y, const bool state) const {
 
   // Bounds checking against runtime panel dimensions
   if (phyX < 0 || phyX >= panelWidth || phyY < 0 || phyY >= panelHeight) {
-    LOG_ERR("GFX", "!! Outside range (%d, %d) -> (%d, %d)", x, y, phyX, phyY);
+    // The caller's address resolves with addr2line against firmware.elf -- the
+    // coordinates alone rarely say which drawing code overran the panel.
+    LOG_ERR("GFX", "!! Outside range (%d, %d) -> (%d, %d) from %p", x, y, phyX, phyY, __builtin_return_address(0));
     return;
   }
 
