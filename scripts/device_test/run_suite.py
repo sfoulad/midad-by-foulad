@@ -136,7 +136,14 @@ def main() -> int:
             return 2
         runner = Runner(dev, out, args.allow_destructive)
         start = time.time()
-        suites.SUITES[args.suite](runner)
+        try:
+            suites.SUITES[args.suite](runner)
+        except Exception:  # noqa: BLE001 - a broken suite still leaves its report
+            traceback.print_exc()
+            runner.results.append(
+                {"n": len(runner.results) + 1, "name": "suite aborted", "ok": False,
+                 "notes": [traceback.format_exc(limit=2)], "shot": None, "state": None}
+            )
         report = runner.write_report(args.suite)
         failed = [r for r in runner.results if not r["ok"]]
         print(f"\n{len(runner.results) - len(failed)}/{len(runner.results)} passed in {time.time() - start:.0f}s")

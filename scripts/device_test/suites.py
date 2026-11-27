@@ -24,6 +24,7 @@ GOTO_SCREENS = {
 
 LEAK_CYCLES = 5
 LEAK_TOLERANCE = 4096
+MIN_MAX_ALLOC_SOAK = 12_000
 HOME_SETTLE_S = 3.0  # Home render + cover snapshot  # bytes of drift allowed at Home after repeated round trips
 
 
@@ -38,8 +39,8 @@ def goto(screen: str):
     return run
 
 
-def press(button: str, ms: int = 80):
-    return lambda dev: dev.press(button, ms)
+def press(button: str, ms: int = 80, settle: float = 0.6):
+    return lambda dev: dev.press(button, ms, settle)
 
 
 def seq(*fns):
@@ -120,8 +121,145 @@ def leak_check(r) -> None:
     r.step(f"Leak check: {LEAK_CYCLES} round trips", cycles, expect="Home")
 
 
+# --- detailed: read-only walk through every screen, the reader and a soak ---
+
+SOAK_CYCLES = 15
+SOAK_TOLERANCE = 4096
+PAGE_TURNS = 5
+LIBRARY_TABS = 3       # Recent, Title, Author
+# Pixels allowed to differ between "before" and "after" frames of the same
+# page: the status bar clock and battery can tick between the two.
+SAME_PAGE_MAX_DIFF = 0.01
+
+# Opened directly, then Back only: Up/Down in Tasbih adds to the real count,
+# Confirm in Gym starts a catalog sync, Confirm in Stopwatch starts timing.
+STANDALONE_APPS = {
+    "Games": "GamesMenu",
+    "Tasbih": "Tasbih",
+    "Stopwatch": "Stopwatch",
+    "Pomodoro": "Stopwatch",
+    "Gym": "Gym",
+    "Stats": "Stats",
+}
+
+READER_ACTIVITIES = ("EpubReader", "Reader")
+
+
+def _frame_diff(a, b) -> float:
+    pa, wa, ha = a
+    pb, wb, hb = b
+    if (wa, ha) != (wb, hb) or len(pa) != len(pb):
+        return 1.0
+    differing = sum(bin(x ^ y).count("1") for x, y in zip(pa, pb))
+    return differing / (wa * ha)
+
+
+def _wait_reader(dev, timeout: float = 25.0):
+    end = time.time() + timeout
+    st = dev.state()
+    while not st.activity.endswith("Reader") and time.time() < end:
+        dev.drain(0.5)
+        st = dev.state()
+    if not st.activity.endswith("Reader"):
+        raise AssertionError(f"reader did not open, on {st.activity}")
+    dev.drain(2.0)  # first page render
+    return st
+
+
+def reader(r) -> None:
+    """Open the Quran, page forward and back, open and close the reader menu."""
+    # Reader: the book on Home's main tile. Paging N forward and N back must land
+    # on the same page, so reading progress ends where it started.
+    frames = {}
+
+    def open_quran(dev):
+        dev.command("GOTO Quran")
+        _wait_reader(dev)
+
+    r.step("Reader: open Quran", open_quran)
+    if r.results[-1]["ok"]:
+        frames["start"] = r.dev.last_frame
+        r.step(f"Reader: {PAGE_TURNS} pages forward", seq(*[press("DOWN", 80, 1.4) for _ in range(PAGE_TURNS)]))
+        moved = r.dev.last_frame
+        r.step(f"Reader: {PAGE_TURNS} pages back", seq(*[press("UP", 80, 1.4) for _ in range(PAGE_TURNS)]))
+        end = r.dev.last_frame
+
+        def check_pages(dev):
+            if frames["start"] is None or moved is None or end is None:
+                raise AssertionError("missing reader frames")
+            fwd = _frame_diff(frames["start"], moved)
+            back = _frame_diff(frames["start"], end)
+            if fwd <= SAME_PAGE_MAX_DIFF:
+                raise AssertionError(f"page did not change going forward (diff {fwd:.3%})")
+            if back > SAME_PAGE_MAX_DIFF:
+                raise AssertionError(f"not back on the starting page (diff {back:.3%}); reading position moved")
+
+        r.step("Reader: returned to the starting page", check_pages, shot=False)
+        r.step("Reader: menu", press("CONFIRM"))
+        r.step("Reader menu: next item", press("DOWN"))
+        r.step("Reader menu: close", press("BACK"))
+        r.step("Reader: exit to Home", press("BACK", 80, 1.5), expect="Home")
+
+
+def detailed(r) -> None:
+    """Read-only pass over every screen, tab, app and the reader, then a soak."""
+    smoke(r)
+
+    # Settings: Confirm on the tab bar only steps tabs; a full lap ends where it began.
+    r.step("Settings: open on tab bar", goto("Settings"), expect="Settings")
+    for i in range(1, 8):
+        r.step(f"Settings: next tab ({i})", press("CONFIRM"), expect="Settings")
+    r.step("Settings: Back to Home", press("BACK"), expect="Home", shot=False)
+
+    r.step("Library: open on tab bar", goto("Library"), expect="Library")
+    for i in range(1, LIBRARY_TABS + 1):
+        r.step(f"Library: tab {i % LIBRARY_TABS + 1}", press("CONFIRM"), expect="Library")
+    r.step("Library: scroll into list", seq(press("DOWN"), press("DOWN")), expect="Library")
+    r.step("Library: home", goto("Home"), expect="Home", shot=False)
+
+    r.step("Recent books: scroll", seq(goto("RecentBooks"), press("DOWN"), press("DOWN")), expect="RecentBooks")
+    r.step("Recent books: home", goto("Home"), expect="Home", shot=False)
+
+    for target, activity in STANDALONE_APPS.items():
+        r.step(f"App {target}", goto(target), expect=activity)
+        if target == "Games":
+            r.step("Games: next item", press("DOWN"), expect=activity)
+        r.step(f"App {target}: Back", press("BACK"), expect="Home", shot=False)
+
+    reader(r)
+
+    def soak(dev):
+        dev.command("GOTO Home")
+        dev.drain(HOME_SETTLE_S)
+        base = dev.state()
+        floor = base.max_alloc
+        for _ in range(SOAK_CYCLES):
+            for screen in ("FileBrowser", "Apps", "Settings", "Library", "RecentBooks", "Stats", "Dictionary"):
+                dev.command(f"GOTO {screen}")
+                dev.drain(1.0)
+                floor = min(floor, dev.state().max_alloc)
+            dev.command("GOTO Home")
+            dev.drain(HOME_SETTLE_S)
+        after = dev.state()
+        floor = min(floor, after.max_alloc)
+        drift = base.free_heap - after.free_heap
+        r.results_note = (
+            f"heap {base.free_heap} -> {after.free_heap}, largest block {base.max_alloc} -> {after.max_alloc}, "
+            f"lowest largest block {floor}, lowest ever free {after.min_free_heap}"
+        )
+        print(f"       soak: {r.results_note}")
+        if drift > SOAK_TOLERANCE:
+            raise AssertionError(f"Home heap dropped {drift} bytes over {SOAK_CYCLES} cycles")
+        if floor < MIN_MAX_ALLOC_SOAK:
+            raise AssertionError(f"largest free block fell to {floor} during the soak")
+
+    r.step(f"Soak: {SOAK_CYCLES} laps of 8 screens", soak, expect="Home")
+
+
 SUITES = {
     "smoke": smoke,
     "file_browser": file_browser,
     "leak": leak_check,
+    "detailed": detailed,
+    "reader": reader,
 }

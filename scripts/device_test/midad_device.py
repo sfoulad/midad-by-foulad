@@ -249,6 +249,7 @@ class MidadDevice:
         # Native framebuffer is landscape; portrait UI means it was drawn rotated.
         if st.screen_width and st.screen_width != w:
             pixels, w, h = rotate_1bpp_cw(pixels, w, h)
+        self.last_frame = (pixels, w, h)
         path.parent.mkdir(parents=True, exist_ok=True)
         write_png(path, pixels, w, h)
         return path
