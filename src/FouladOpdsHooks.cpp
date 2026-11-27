@@ -45,7 +45,12 @@ void reportDeviceTrackingOnConnect(const OpdsServer& server) {
 void tagFouladBookId(const std::string& filename, const OpdsEntry& book, const OpdsServer& server) {
   if (server.url != FOULAD_EBOOKS_URL) return;
   const std::string fouladBookId = extractFouladBookId(book.id);
-  if (fouladBookId.empty()) return;
+  if (fouladBookId.empty()) {
+    // Without an id the position never syncs; name the entry so a new id
+    // scheme on the server shows up in the log instead of failing silently.
+    LOG_INF("FOPDS", "no Midad book id in entry %s; position will not sync", book.id.c_str());
+    return;
+  }
   RECENT_BOOKS.addBook(filename, book.title, book.author, "", fouladBookId);
 }
 
