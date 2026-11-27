@@ -479,6 +479,12 @@ static void renderCharScaled(const GfxRenderer& renderer, GfxRenderer::RenderMod
   // pixel offset from the (already-shifted) cursor position.
   const int baseX = cursorX + glyph->left * scaleNum / scaleDen;
   const int baseY = cursorY - glyph->top * scaleNum / scaleDen;
+  // Only the on-screen part of the scaled glyph: an edge overhang is clipped here
+  // instead of logging every pixel drawPixel() rejects.
+  const int dstX0 = std::max(0, -baseX);
+  const int dstY0 = std::max(0, -baseY);
+  const int dstX1 = std::min(dstW, renderer.getScreenWidth() - baseX);
+  const int dstY1 = std::min(dstH, renderer.getScreenHeight() - baseY);
   const bool halving = scaleNum * 2 == scaleDen;
   const bool is2Bit = fontData->is2Bit;
 
@@ -488,10 +494,10 @@ static void renderCharScaled(const GfxRenderer& renderer, GfxRenderer::RenderMod
     return ((bitmap[pos >> 3] >> (7 - (pos & 7))) & 1) ? 3 : 0;
   };
 
-  for (int dstY = 0; dstY < dstH; dstY++) {
+  for (int dstY = dstY0; dstY < dstY1; dstY++) {
     const int srcY0 = dstY * scaleDen / scaleNum;
     const int srcY1 = std::min(srcH, std::max(srcY0 + 1, ((dstY + 1) * scaleDen + scaleNum - 1) / scaleNum));
-    for (int dstX = 0; dstX < dstW; dstX++) {
+    for (int dstX = dstX0; dstX < dstX1; dstX++) {
       const int srcX0 = dstX * scaleDen / scaleNum;
       const int srcX1 = std::min(srcW, std::max(srcX0 + 1, ((dstX + 1) * scaleDen + scaleNum - 1) / scaleNum));
       int coverage = 0;
@@ -540,6 +546,12 @@ static void renderCharUpscaled(const GfxRenderer& renderer, GfxRenderer::RenderM
   const int dstH = (srcH * scaleNum + scaleDen - 1) / scaleDen;
   const int baseX = cursorX + (glyph->left * scaleNum) / scaleDen;
   const int baseY = cursorY - (glyph->top * scaleNum) / scaleDen;
+  // Only the on-screen part of the scaled glyph: an edge overhang is clipped here
+  // instead of logging every pixel drawPixel() rejects.
+  const int dstX0 = std::max(0, -baseX);
+  const int dstY0 = std::max(0, -baseY);
+  const int dstX1 = std::min(dstW, renderer.getScreenWidth() - baseX);
+  const int dstY1 = std::min(dstH, renderer.getScreenHeight() - baseY);
   const bool state = (fontData->is2Bit && renderMode != GfxRenderer::BW) ? false : pixelState;
 
   if (fontData->is2Bit) {
@@ -559,11 +571,11 @@ static void renderCharUpscaled(const GfxRenderer& renderer, GfxRenderer::RenderM
       const uint8_t bitIndex = (3 - (pos & 3)) * 2;
       return (byte >> bitIndex) & 0x3;
     };
-    for (int dstY = 0; dstY < dstH; dstY++) {
+    for (int dstY = dstY0; dstY < dstY1; dstY++) {
       const int srcYFixed = dstY * scaleDen;  // srcY = srcYFixed / scaleNum
       const int srcY0 = srcYFixed / scaleNum;
       const int fracY = srcYFixed % scaleNum;
-      for (int dstX = 0; dstX < dstW; dstX++) {
+      for (int dstX = dstX0; dstX < dstX1; dstX++) {
         const int srcXFixed = dstX * scaleDen;
         const int srcX0 = srcXFixed / scaleNum;
         const int fracX = srcXFixed % scaleNum;
@@ -589,10 +601,10 @@ static void renderCharUpscaled(const GfxRenderer& renderer, GfxRenderer::RenderM
   } else {
     // 1-bit source has no graduated coverage to interpolate -- plain
     // nearest-neighbor sampling.
-    for (int dstY = 0; dstY < dstH; dstY++) {
+    for (int dstY = dstY0; dstY < dstY1; dstY++) {
       const int srcY = dstY * scaleDen / scaleNum;
       if (srcY >= srcH) continue;
-      for (int dstX = 0; dstX < dstW; dstX++) {
+      for (int dstX = dstX0; dstX < dstX1; dstX++) {
         const int srcX = dstX * scaleDen / scaleNum;
         if (srcX >= srcW) continue;
         const int pos = srcY * srcW + srcX;
