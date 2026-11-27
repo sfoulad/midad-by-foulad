@@ -3,6 +3,7 @@
 #include <FontCacheManager.h>
 #include <GfxRenderer.h>
 #include <I18n.h>
+#include <ScriptDetector.h>
 
 #include <algorithm>
 #include <cctype>
@@ -299,12 +300,17 @@ void DictionaryDefinitionActivity::render(RenderLock&&) {
   const int titleY = rect.y + padding;
   const int titleMaxWidth = rect.width - padding * 2 - 54;
   const std::string title = renderer.truncatedText(UI_10_FONT_ID, headword.c_str(), titleMaxWidth, EpdFontFamily::BOLD);
-  renderer.drawText(UI_10_FONT_ID, rect.x + padding, titleY, title.c_str(), true, EpdFontFamily::BOLD);
+  // An Arabic headword reads from the right, with the page counter opposite it.
+  const bool rtlTitle = ScriptDetector::containsArabic(title.c_str());
+  const int titleWidth = renderer.getTextWidth(UI_10_FONT_ID, title.c_str(), EpdFontFamily::BOLD);
+  const int titleX = rtlTitle ? rect.x + rect.width - padding - titleWidth : rect.x + padding;
+  renderer.drawText(UI_10_FONT_ID, titleX, titleY, title.c_str(), true, EpdFontFamily::BOLD);
 
   if (totalPages > 1) {
     const std::string pageText = std::to_string(currentPage + 1) + "/" + std::to_string(totalPages);
     const int pageWidth = renderer.getTextWidth(SMALL_FONT_ID, pageText.c_str());
-    renderer.drawText(SMALL_FONT_ID, rect.x + rect.width - padding - pageWidth, titleY + 2, pageText.c_str());
+    const int pageX = rtlTitle ? rect.x + padding : rect.x + rect.width - padding - pageWidth;
+    renderer.drawText(SMALL_FONT_ID, pageX, titleY + 2, pageText.c_str());
   }
 
   const int lineHeight = renderer.getLineHeight(definitionFontId);

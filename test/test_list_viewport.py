@@ -15,6 +15,10 @@ harness = r"""
 #include <components/lists/list.h>
 #include <cassert>
 namespace fui = freeink::ui;
+// syncListViewport() mirrors rows for RTL UI languages; this harness is LTR.
+struct {
+  bool isRtl() const { return false; }
+} I18N;
 struct UiScreen {
   int16_t height = 80;
   void syncListViewport(fui::ListNav& nav, fui::ListProps& props, int count, int offset) {

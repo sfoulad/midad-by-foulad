@@ -128,7 +128,9 @@ void GymActivity::loop() {
   }
 
   if (!hasCatalog_) {
-    if (mappedInput.wasReleased(MappedInputManager::Button::Confirm)) {
+    int tapX = 0;
+    int tapY = 0;
+    if (mappedInput.wasReleased(MappedInputManager::Button::Confirm) || mappedInput.wasScreenTapped(tapX, tapY)) {
       launchCatalogSync();
     }
     return;
@@ -185,6 +187,10 @@ void GymActivity::render(RenderLock&&) {
   if (!hasCatalog_) {
     const int msgWidth = renderer.getTextWidth(UI_10_FONT_ID, tr(STR_NO_GYM_CATALOG));
     renderer.drawText(UI_10_FONT_ID, (pageWidth - msgWidth) / 2, contentTop + 40, tr(STR_NO_GYM_CATALOG));
+    // Touch boards hide the button hints, so say how to start the download.
+    const int hintWidth = renderer.getTextWidth(SMALL_FONT_ID, tr(STR_GYM_SYNC_HINT));
+    renderer.drawText(SMALL_FONT_ID, (pageWidth - hintWidth) / 2,
+                      contentTop + 40 + renderer.getLineHeight(UI_10_FONT_ID) + 8, tr(STR_GYM_SYNC_HINT));
     const auto labels = mappedInput.mapLabels(tr(STR_BACK), tr(STR_SYNC), "", "");
     GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
   } else {

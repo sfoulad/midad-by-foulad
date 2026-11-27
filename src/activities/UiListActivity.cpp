@@ -210,6 +210,9 @@ void UiListActivity::navigateButtons() {
 }
 
 void UiListActivity::syncListViewport(UiScreen& screen, fui::ListProps& props, const int selectionOffset) {
+  // Arabic/Persian UI: label on the right, value/toggle on the left, the same
+  // convention BaseTheme::drawList() already follows.
+  props.rtl = I18N.isRtl();
   props.toggleCheckbox = true;
   props.toggleWidth = 28;
   props.toggleHeight = 28;

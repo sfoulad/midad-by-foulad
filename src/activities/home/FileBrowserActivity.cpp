@@ -395,19 +395,20 @@ void FileBrowserActivity::showEntryActions() {
   const int fileIndex = selectedFileIndex();
   if (mode != Mode::Books || fileIndex < 0 || optionPopup.isActive()) return;
 
-  const bool isDirectory = files[fileIndex].back() == '/';
-  static constexpr StrId FILE_OPTIONS[] = {StrId::STR_OPEN, StrId::STR_DELETE, StrId::STR_RENAME};
-  static constexpr StrId DIRECTORY_OPTIONS[] = {StrId::STR_OPEN, StrId::STR_DELETE};
-  optionPopup.show(StrId::STR_FILENAME, isDirectory ? DIRECTORY_OPTIONS : FILE_OPTIONS, isDirectory ? 2 : 3, 0,
-                   [this](const int index) {
-                     if (index == 0) {
-                       activateSelected();
-                     } else if (index == 1) {
-                       deleteSelected();
-                     } else if (index == 2) {
-                       startRename();
-                     }
-                   });
+  const std::string& name = files[fileIndex];
+  const bool isDirectory = name.back() == '/';
+  const char* const options[] = {tr(STR_OPEN), tr(STR_DELETE), tr(STR_RENAME)};
+  // The entry's own name under the caption, so it is clear what the actions touch.
+  const std::string shownName = isDirectory ? name.substr(0, name.size() - 1) : name;
+  optionPopup.show(tr(STR_FILENAME), shownName.c_str(), options, isDirectory ? 2 : 3, 0, [this](const int index) {
+    if (index == 0) {
+      activateSelected();
+    } else if (index == 1) {
+      deleteSelected();
+    } else if (index == 2) {
+      startRename();
+    }
+  });
   requestUpdate();
 }
 
