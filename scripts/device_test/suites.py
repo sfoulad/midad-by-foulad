@@ -126,6 +126,10 @@ def leak_check(r) -> None:
 SOAK_CYCLES = 15
 SOAK_TOLERANCE = 4096
 PAGE_TURNS = 5
+PAGE_PRESS_MS = 150
+PAGE_TURN_SETTLE_S = 3.0
+CHAPTER_BUILD_S = 5.0
+READER_OPEN_SETTLE_S = 8.0
 LIBRARY_TABS = 3       # Recent, Title, Author
 SETTINGS_CARDS = 6     # category cards on touch boards
 # Pixels allowed to differ between "before" and "after" frames of the same
@@ -163,7 +167,7 @@ def _wait_reader(dev, timeout: float = 25.0):
         st = dev.state()
     if not st.activity.endswith("Reader"):
         raise AssertionError(f"reader did not open, on {st.activity}")
-    dev.drain(2.0)  # first page render
+    dev.drain(READER_OPEN_SETTLE_S)  # chapter layout + first page incl. anti-aliasing
     return st
 
 
@@ -180,9 +184,16 @@ def reader(r) -> None:
     r.step("Reader: open Quran", open_quran)
     if r.results[-1]["ok"]:
         frames["start"] = r.dev.last_frame
-        r.step(f"Reader: {PAGE_TURNS} pages forward", seq(*[press("DOWN", 80, 1.4) for _ in range(PAGE_TURNS)]))
+        # A press while the page is still drawing (anti-aliased passes, or a new
+        # chapter's layout build) is never seen, so pace turns to the slowest board.
+        turn = PAGE_TURN_SETTLE_S
+        first_turn = press("DOWN", PAGE_PRESS_MS, turn + CHAPTER_BUILD_S)
+        r.step(
+            f"Reader: {PAGE_TURNS} pages forward",
+            seq(first_turn, *[press("DOWN", PAGE_PRESS_MS, turn) for _ in range(PAGE_TURNS - 1)]),
+        )
         moved = r.dev.last_frame
-        r.step(f"Reader: {PAGE_TURNS} pages back", seq(*[press("UP", 80, 1.4) for _ in range(PAGE_TURNS)]))
+        r.step(f"Reader: {PAGE_TURNS} pages back", seq(*[press("UP", PAGE_PRESS_MS, turn) for _ in range(PAGE_TURNS)]))
         end = r.dev.last_frame
 
         def check_pages(dev):
@@ -197,7 +208,9 @@ def reader(r) -> None:
 
         r.step("Reader: returned to the starting page", check_pages, shot=False)
         r.step("Reader: menu", press("CONFIRM"))
-        r.step("Reader menu: next item", press("DOWN"))
+        if not r.dev.state().touch:
+            # Touch boards open a bottom panel whose Down jumps to the next chapter.
+            r.step("Reader menu: next item", press("DOWN"))
         r.step("Reader menu: close", press("BACK"))
         r.step("Reader: exit to Home", press("BACK", 80, 1.5), expect="Home")
 

@@ -34,6 +34,10 @@ CRASH_PATTERNS = re.compile(
     re.IGNORECASE,
 )
 REBOOT_PATTERNS = re.compile(r"^(ESP-ROM:|rst:0x|Starting CrossPoint|\[BOOT\])")
+# Restarts the firmware announces on purpose: Home reboots once to build a new
+# book's cover thumbnail with a fresh heap.
+ANNOUNCED_RESTART = re.compile(r"HOME scan: .*-> reboot")
+ANNOUNCED_RESTART_WINDOW_S = 15.0
 
 
 @dataclass
@@ -53,7 +57,7 @@ class DeviceState:
 
 @dataclass
 class Incident:
-    kind: str  # "crash" | "reboot"
+    kind: str  # "crash" | "reboot" | "expected-restart" (announced, not a failure)
     line: str
     at: float = field(default_factory=time.time)
 
@@ -137,10 +141,13 @@ class MidadDevice:
         if self._log_file:
             self._log_file.write(line + "\n")
             self._log_file.flush()
+        if ANNOUNCED_RESTART.search(line):
+            self._restart_expected_until = time.time() + ANNOUNCED_RESTART_WINDOW_S
         if CRASH_PATTERNS.search(line):
             self.incidents.append(Incident("crash", line))
         elif REBOOT_PATTERNS.search(line):
-            self.incidents.append(Incident("reboot", line))
+            expected = time.time() < getattr(self, "_restart_expected_until", 0.0)
+            self.incidents.append(Incident("expected-restart" if expected else "reboot", line))
 
     def _readline(self) -> str | None:
         try:

@@ -76,7 +76,8 @@ class Runner:
                 result["notes"].append(traceback.format_exc(limit=3))
         new_incidents = self.dev.incidents[incidents_before:]
         for inc in new_incidents:
-            result["ok"] = False
+            if inc.kind != "expected-restart":
+                result["ok"] = False
             result["notes"].append(f"{inc.kind.upper()}: {inc.line}")
         self.results.append(result)
         mark = "PASS" if result["ok"] else "FAIL"
