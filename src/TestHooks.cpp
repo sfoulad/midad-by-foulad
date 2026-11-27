@@ -3,6 +3,7 @@
 #if MIDAD_TEST_HOOKS
 
 #include <Arduino.h>
+#include <BoardConfig.h>
 #include <GfxRenderer.h>
 #include <HalDisplay.h>
 #include <HalStorage.h>
@@ -14,6 +15,7 @@
 #include <cstring>
 #include <utility>
 
+#include "CrossPointSettings.h"
 #include "MappedInputManager.h"
 #include "Memory.h"
 #include "QuranBook.h"
@@ -41,6 +43,123 @@ constexpr const char* BUTTON_NAMES[BUTTON_COUNT] = {"BACK", "CONFIRM", "LEFT", "
 unsigned long releaseAt[BUTTON_COUNT] = {};
 
 bool awake = false;
+
+// One synthetic finger: moves linearly from (x0,y0) to (x1,y1) over
+// [startMs, endMs], then reports "no finger" for RELEASE_FRAMES frames so the
+// release edge is processed, then hands the controller back.
+struct TouchScript {
+  bool active = false;
+  unsigned long startMs = 0;
+  unsigned long endMs = 0;
+  uint16_t x0 = 0, y0 = 0, x1 = 0, y1 = 0;
+  uint8_t releaseFrames = 0;
+};
+TouchScript touchScript;
+constexpr uint8_t RELEASE_FRAMES = 3;
+constexpr unsigned long MIN_TOUCH_MS = 30;
+constexpr unsigned long MAX_TOUCH_MS = 5000;
+
+int8_t injectedTouch(uint16_t& x, uint16_t& y) {
+  if (!touchScript.active) return -1;
+  const unsigned long now = millis();
+  if (static_cast<long>(touchScript.endMs - now) > 0) {
+    const unsigned long span = touchScript.endMs - touchScript.startMs;
+    const float t = span ? static_cast<float>(now - touchScript.startMs) / static_cast<float>(span) : 1.0f;
+    x = static_cast<uint16_t>(touchScript.x0 + (static_cast<float>(touchScript.x1) - touchScript.x0) * t);
+    y = static_cast<uint16_t>(touchScript.y0 + (static_cast<float>(touchScript.y1) - touchScript.y0) * t);
+    return 1;
+  }
+  if (touchScript.releaseFrames > 0) {
+    touchScript.releaseFrames--;
+    return 0;
+  }
+  touchScript.active = false;
+  return -1;
+}
+
+// Inverse of GfxRenderer::tapToLogical: a logical (screen) point to the touch
+// controller's calibrated native frame.
+void logicalToTouch(const int lx, const int ly, uint16_t& tx, uint16_t& ty) {
+  const int pw = display.getDisplayWidth();
+  const int ph = display.getDisplayHeight();
+  int phyX = lx;
+  int phyY = ly;
+  switch (renderer.getOrientation()) {
+    case GfxRenderer::Portrait:
+      phyY = ph - 1 - lx;
+      phyX = ly;
+      break;
+    case GfxRenderer::PortraitInverted:
+      phyY = lx;
+      phyX = pw - 1 - ly;
+      break;
+    case GfxRenderer::LandscapeClockwise:
+      phyX = pw - 1 - lx;
+      phyY = ph - 1 - ly;
+      break;
+    default:
+      break;
+  }
+  const auto& t = BoardConfig::ACTIVE.touch;
+  const float spanX = static_cast<float>(t.rawMaxX - t.rawMinX);
+  const float spanY = static_cast<float>(t.rawMaxY - t.rawMinY);
+  tx = static_cast<uint16_t>((static_cast<float>(phyX) + 0.5f) / pw * spanX);
+  ty = static_cast<uint16_t>((static_cast<float>(phyY) + 0.5f) / ph * spanY);
+}
+
+// TAP x y [ms] and SWIPE x0 y0 x1 y1 [ms], in screen coordinates.
+bool handleTouch(const char* args, const bool swipe) {
+  if (!mappedInputManager.hasTouch()) {
+    logSerial.printf("TOUCH: no touch on this board\n");
+    return true;
+  }
+  long v[5] = {0, 0, 0, 0, 0};
+  int n = 0;
+  const char* p = args;
+  char* endp = nullptr;
+  while (n < 5) {
+    const long value = strtol(p, &endp, 10);
+    if (endp == p) break;
+    v[n++] = value;
+    p = endp;
+  }
+  const int needed = swipe ? 4 : 2;
+  if (n < needed) {
+    logSerial.printf("TOUCH: bad args\n");
+    return true;
+  }
+  unsigned long ms = static_cast<unsigned long>(n > needed ? v[needed] : (swipe ? 300 : 80));
+  if (ms < MIN_TOUCH_MS) ms = MIN_TOUCH_MS;
+  if (ms > MAX_TOUCH_MS) ms = MAX_TOUCH_MS;
+  TouchScript script;
+  logicalToTouch(static_cast<int>(v[0]), static_cast<int>(v[1]), script.x0, script.y0);
+  if (swipe) {
+    logicalToTouch(static_cast<int>(v[2]), static_cast<int>(v[3]), script.x1, script.y1);
+  } else {
+    script.x1 = script.x0;
+    script.y1 = script.y0;
+  }
+  script.startMs = millis();
+  script.endMs = script.startMs + ms;
+  script.releaseFrames = RELEASE_FRAMES;
+  script.active = true;
+  touchScript = script;
+  logSerial.printf("TOUCH: %s %ldms\n", swipe ? "swipe" : "tap", static_cast<long>(ms));
+  return true;
+}
+
+// Reader orientation (SETTINGS.orientation, 0..3); takes effect on the next book open.
+bool handleOrient(const char* arg) {
+  const long value = strtol(arg, nullptr, 10);
+  if (value < 0 || value > 3) {
+    logSerial.printf("ORIENT: 0..3\n");
+    return true;
+  }
+  SETTINGS.orientation = static_cast<uint8_t>(value);
+  SETTINGS.saveToFile();
+  logSerial.printf("ORIENT: %ld\n", value);
+  return true;
+}
 
 // ORed into the raw button state by InputManager::update(), so an injected
 // press is debounced, timed and long-pressed exactly like a physical one.
@@ -175,6 +294,7 @@ void begin() {
     return;
   }
   InputManager::setButtonHook(&injectedButtons);
+  if (!InputManager::hasTouchHook()) InputManager::setTouchHook(&injectedTouch);
 }
 
 bool keepAwake() { return awake; }
@@ -192,6 +312,9 @@ bool handleCommand(const char* cmd) {
   if (strncmp(cmd, "PRESS ", 6) == 0) return handlePress(cmd + 6);
   if (strncmp(cmd, "GOTO ", 5) == 0) return handleGoto(cmd + 5);
   if (strncmp(cmd, "OPEN ", 5) == 0) return handleOpen(cmd + 5);
+  if (strncmp(cmd, "TAP ", 4) == 0) return handleTouch(cmd + 4, false);
+  if (strncmp(cmd, "SWIPE ", 6) == 0) return handleTouch(cmd + 6, true);
+  if (strncmp(cmd, "ORIENT ", 7) == 0) return handleOrient(cmd + 7);
   return false;
 }
 
