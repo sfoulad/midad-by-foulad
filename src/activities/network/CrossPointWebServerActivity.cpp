@@ -13,6 +13,7 @@
 
 #include "FouladDeviceTracking.h"
 #include "FouladEbooksConfig.h"
+#include "FouladReadingPosition.h"
 #include "MappedInputManager.h"
 #include "NetworkModeSelectionActivity.h"
 #include "OpdsServerStore.h"
@@ -239,6 +240,7 @@ void CrossPointWebServerActivity::reportDeviceTrackingOnConnect() {
   // independently configured, so this is worth attempting whenever WiFi comes
   // up here, same reasoning as OpdsBookBrowserActivity's version of this call.
   FouladDeviceTracking::flushPendingKOReaderSync();
+  FouladReadingPosition::flushPending();
 }
 
 void CrossPointWebServerActivity::onWifiSelectionComplete(const bool connected) {

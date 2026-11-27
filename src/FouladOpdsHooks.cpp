@@ -6,6 +6,7 @@
 
 #include "FouladDeviceTracking.h"
 #include "FouladEbooksConfig.h"
+#include "FouladReadingPosition.h"
 #include "FouladTelemetryGate.h"
 #include "RecentBooksStore.h"
 
@@ -21,6 +22,7 @@ void reportDeviceTrackingOnConnect(const OpdsServer& server) {
   FouladDeviceTracking::flushPendingKOReaderSync();
 
   if (server.url != FOULAD_EBOOKS_URL) return;
+  FouladReadingPosition::flushPending();
 
   // One heartbeat per connect. Since registerDevice was deleted this is the only
   // thing that refreshes device_tokens.firmware_version, so an account otherwise

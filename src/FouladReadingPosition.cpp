@@ -5,15 +5,19 @@
 // first. Same pinned order as OtaUpdater.cpp.
 #include "network/HttpDownloader.h"
 #include <ArduinoJson.h>
+#include <BoardConfig.h>
 #include <HalGPIO.h>
+#include <HalStorage.h>
 #include <Logging.h>
 // clang-format on
 
+#include <algorithm>
 #include <cstdlib>
 
 #include "FouladContentHash.h"
 #include "FouladDeviceTracking.h"
 #include "FouladEbooksConfig.h"
+#include "OpdsServerStore.h"
 #include "network/CoreCaCerts.h"
 
 namespace {
@@ -93,7 +97,7 @@ bool FouladReadingPosition::sync(const std::string& username, const std::string&
   JsonDocument doc;
   doc["deviceId"] = deviceId;
   doc["deviceKind"] = "xteink";
-  doc["deviceName"] = gpio.deviceIsX3() ? "Xteink X3" : "Xteink X4";
+  doc["deviceName"] = gpio.deviceIsX3() ? "Xteink X3" : (BoardConfig::isX4Pro() ? "Xteink X4 Pro" : "Xteink X4");
   doc["contentSha256"] = contentSha;
   doc["contentFormat"] = "epub";
   // The reader has no CFI and no xpointer to offer. Claiming a precision we do not
@@ -171,4 +175,58 @@ bool FouladReadingPosition::fetch(const std::string& username, const std::string
   }
   return parseCorePosition(reply["resume"], FouladDeviceTracking::getSerialNumber(),
                            /*serverSawConflict=*/!reply["conflict"].isNull(), out);
+}
+
+namespace {
+constexpr char PENDING_PATH[] = "/.crosspoint/pending_position.json";
+}  // namespace
+
+void FouladReadingPosition::queuePending(const std::string& fouladBookId, const std::string& bookPath,
+                                         const float progressPercent, const int page, const int totalPages) {
+  if (fouladBookId.empty() || bookPath.empty()) return;
+  JsonDocument doc;
+  doc["bookId"] = fouladBookId;
+  doc["path"] = bookPath;
+  doc["percent"] = progressPercent;
+  doc["page"] = page;
+  doc["total"] = totalPages;
+  HalFile file;
+  if (!Storage.openFileForWrite(TAG, PENDING_PATH, file)) {
+    LOG_ERR(TAG, "cannot queue position for %s", fouladBookId.c_str());
+    return;
+  }
+  serializeJson(doc, file);
+  LOG_INF(TAG, "position queued: %.2f%% of %s", static_cast<double>(progressPercent), fouladBookId.c_str());
+}
+
+void FouladReadingPosition::flushPending() {
+  if (!FouladDeviceTracking::wifiConnected() || !Storage.exists(PENDING_PATH)) return;
+
+  JsonDocument doc;
+  {
+    HalFile file;
+    if (!Storage.openFileForRead(TAG, PENDING_PATH, file) || deserializeJson(doc, file) != DeserializationError::Ok) {
+      LOG_ERR(TAG, "unreadable queued position; dropping it");
+      Storage.remove(PENDING_PATH);
+      return;
+    }
+  }
+  const std::string bookId = doc["bookId"] | "";
+  const std::string path = doc["path"] | "";
+
+  const auto& servers = OPDS_STORE.getServers();
+  const auto server =
+      std::find_if(servers.begin(), servers.end(), [](const OpdsServer& s) { return s.url == FOULAD_EBOOKS_URL; });
+  if (server == servers.end() || bookId.empty() || !Storage.exists(path.c_str())) {
+    Storage.remove(PENDING_PATH);  // signed out, or the book is gone: nothing to deliver
+    return;
+  }
+
+  Position remote;
+  const bool sent = sync(server->username, server->password, bookId, path, doc["percent"] | 0.0f, doc["page"] | -1,
+                         doc["total"] | -1, 0, 0, remote);
+  const int status = HttpDownloader::lastStatus();
+  if (sent || (status >= 400 && status < 500)) {
+    Storage.remove(PENDING_PATH);
+  }
 }

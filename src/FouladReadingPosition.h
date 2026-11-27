@@ -79,4 +79,13 @@ bool sync(const std::string& username, const std::string& password, const std::s
 bool fetch(const std::string& username, const std::string& password, const std::string& fouladBookId,
            const std::string& bookPath, Position& out);
 
+// WiFi is down while reading, so closing a book usually cannot reach Core. The
+// position is queued on the SD card instead (one entry: the latest close wins)
+// and sent by flushPending() the next time the device is online.
+void queuePending(const std::string& fouladBookId, const std::string& bookPath, float progressPercent, int page,
+                  int totalPages);
+// Sends the queued position when WiFi is up. Cleared once Core answers it
+// (accepted, or rejected with a 4xx); kept for the next connect otherwise.
+void flushPending();
+
 }  // namespace FouladReadingPosition

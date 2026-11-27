@@ -506,10 +506,18 @@ void EpubReaderActivity::onExit() {
         // a clock, which is exactly the read-offline-all-day case.
         const uint32_t ageSeconds =
             pageTurnedThisSession ? static_cast<uint32_t>((millis() - pageShownAtMs) / 1000UL) : 0;
-        FouladReadingPosition::Position remote;
-        FouladReadingPosition::sync(serverIt->username, serverIt->password, recentIt->fouladBookId, epub->getPath(),
-                                    static_cast<float>(progressPercent), section ? section->currentPage : -1,
-                                    section ? section->estimatedTotalPages() : -1, readAt, ageSeconds, remote);
+        const int page = section ? section->currentPage : -1;
+        const int totalPages = section ? section->estimatedTotalPages() : -1;
+        if (FouladDeviceTracking::wifiConnected()) {
+          FouladReadingPosition::Position remote;
+          FouladReadingPosition::sync(serverIt->username, serverIt->password, recentIt->fouladBookId, epub->getPath(),
+                                      static_cast<float>(progressPercent), page, totalPages, readAt, ageSeconds,
+                                      remote);
+        } else if (pageTurnedThisSession) {
+          // Offline, as it almost always is here: deliver on the next connect.
+          FouladReadingPosition::queuePending(recentIt->fouladBookId, epub->getPath(),
+                                              static_cast<float>(progressPercent), page, totalPages);
+        }
       }
     }
   }

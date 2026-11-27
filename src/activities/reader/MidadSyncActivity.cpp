@@ -13,6 +13,7 @@
 #include "FouladDeviceTracking.h"
 #include "FouladEbooksConfig.h"
 #include "FouladOpdsHooksPure.h"
+#include "FouladReadingPosition.h"
 #include "MappedInputManager.h"
 #include "OpdsServerStore.h"
 #include "RecentBooksStore.h"
@@ -44,6 +45,7 @@ void MidadSyncActivity::onWifiSelectionComplete(const bool success) {
   // deliver any KOReader Sync progress queued from a book closed since the
   // last reconnect (see EpubReaderActivity::onExit()).
   FouladDeviceTracking::flushPendingKOReaderSync();
+  FouladReadingPosition::flushPending();
   // A book that was only ever opened from Home has no catalog id, even though it
   // may well be in the library. Rather than telling the user to go and open it from
   // Library -- which is a chore that exists only because of how the id happens to be
