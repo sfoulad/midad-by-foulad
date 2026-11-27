@@ -1695,6 +1695,43 @@ HttpDownloader::DownloadError runPostJson(const std::string& url, const std::str
 // speaks TLS 1.3 and reads large bodies from servers where the esp_http_client/
 // mbedTLS path fails to connect or stalls mid-stream. Plain-http URLs still use a
 // WiFiClient inside runGetWolf, so this is safe for non-TLS targets too.
+// True when the last verified GET was refused only because the server answered a
+// ranged request with the whole object (200 instead of 206).
+bool servedWhole() { return gLastFailure.stage == HttpDownloader::FailStage::STATUS && gLastFailure.detail == 200; }
+
+// Whole-body fallback for runDownloadRangedVerified: one verified GET streamed to
+// `tmpPath`, renamed to `destPath` only once the transfer completed.
+HttpDownloader::DownloadError runDownloadWholeVerified(const std::string& url, const std::string& username,
+                                                       const std::string& password, const std::string& tmpPath,
+                                                       const std::string& destPath,
+                                                       const HttpDownloader::ProgressCallback& progress,
+                                                       const bool* cancelFlag, const char* anchorsPem) {
+  Storage.remove(tmpPath.c_str());
+  HalFile out = Storage.open(tmpPath.c_str(), O_WRITE | O_CREAT);
+  if (!out) {
+    LOG_ERR("HTTP", "whole: cannot create %s", tmpPath.c_str());
+    return HttpDownloader::FILE_ERROR;
+  }
+  Sink sink;
+  sink.write = [&out](const uint8_t* data, const size_t len) { return out.write(data, len) == len; };
+  sink.progress = progress;
+  sink.cancelFlag = cancelFlag;
+  const HttpDownloader::DownloadError r = runGetVerified(url, username, password, sink, anchorsPem);
+  out.close();
+  if (r != HttpDownloader::OK) {
+    Storage.remove(tmpPath.c_str());
+    return (cancelFlag && *cancelFlag) ? HttpDownloader::ABORTED : r;
+  }
+  Storage.remove(destPath.c_str());
+  if (!Storage.rename(tmpPath.c_str(), destPath.c_str())) {
+    LOG_ERR("HTTP", "whole: rename failed");
+    Storage.remove(tmpPath.c_str());
+    return HttpDownloader::FILE_ERROR;
+  }
+  LOG_INF("HTTP", "whole ok: %u bytes", static_cast<unsigned>(sink.downloaded));
+  return HttpDownloader::OK;
+}
+
 // Downloads `url` to `destPath` in RANGE_CHUNK_BYTES pieces over one verified session.
 // Every response is bounded by the range we asked for, so no single TLS record can grow
 // past it. Returns OK only after the written byte count matches the server's declared
@@ -1784,6 +1821,16 @@ HttpDownloader::DownloadError runDownloadRangedVerified(const std::string& url, 
         }
         break;
       }
+      if (offset == 0 && servedWhole()) break;  // no point retrying a server that ignores Range
+    }
+
+    if (r != HttpDownloader::OK && offset == 0 && servedWhole()) {
+      // Some Core routes (the dictionary, font and gym catalogs) serve the object
+      // with a plain 200 and no Range support. Stream that body to the temp file
+      // instead of failing: a small file cannot produce the oversized record the
+      // ranged path exists to avoid, and a large one is no worse off than before.
+      LOG_INF("HTTP", "ranged: server ignores Range, streaming the whole body");
+      return runDownloadWholeVerified(url, username, password, tmpPath, destPath, progress, cancelFlag, anchorsPem);
     }
 
     if (r != HttpDownloader::OK) {
