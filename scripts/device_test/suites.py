@@ -23,11 +23,19 @@ GOTO_SCREENS = {
 }
 
 LEAK_CYCLES = 5
-LEAK_TOLERANCE = 4096  # bytes of drift allowed at Home after repeated round trips
+LEAK_TOLERANCE = 4096
+HOME_SETTLE_S = 3.0  # Home render + cover snapshot  # bytes of drift allowed at Home after repeated round trips
+
+
+GOTO_SETTLE_S = 1.5  # Home draws covers first, then text; let the screen finish
 
 
 def goto(screen: str):
-    return lambda dev: dev.command(f"GOTO {screen}")
+    def run(dev):
+        dev.command(f"GOTO {screen}")
+        dev.drain(GOTO_SETTLE_S)
+
+    return run
 
 
 def press(button: str, ms: int = 80):
@@ -74,7 +82,8 @@ def file_browser(r) -> None:
 
     # A Confirm still held when the browser opens must not activate a row.
     def open_with_confirm_held(dev):
-        dev.command("PRESS CONFIRM 700")  # returns at once; the press runs on-device
+        dev.command("PRESS CONFIRM 900")  # returns at once; the press runs on-device
+        dev.drain(0.25)  # past the input debounce, so the browser sees Confirm held
         dev.command("GOTO FileBrowser")
         dev.drain(1.5)
 
@@ -87,7 +96,13 @@ def file_browser(r) -> None:
 
 def leak_check(r) -> None:
     """Repeated screen round trips must not leave memory behind at Home."""
-    r.step("Leak check: baseline at Home", goto("Home"), expect="Home", shot=False)
+    # Home allocates its ~43 KB cover snapshot only after the first render, so
+    # read the baseline once that has settled, never straight after GOTO.
+    def settle_home(dev):
+        dev.command("GOTO Home")
+        dev.drain(HOME_SETTLE_S)
+
+    r.step("Leak check: baseline at Home", settle_home, expect="Home", shot=False)
     base = r.dev.state().free_heap
 
     def cycles(dev):
@@ -95,8 +110,7 @@ def leak_check(r) -> None:
             for screen in ("FileBrowser", "Apps", "Settings"):
                 dev.command(f"GOTO {screen}")
                 dev.drain(1.2)
-            dev.command("GOTO Home")
-            dev.drain(1.5)
+            settle_home(dev)
         time.sleep(0.5)
         after = dev.state().free_heap
         drift = base - after
