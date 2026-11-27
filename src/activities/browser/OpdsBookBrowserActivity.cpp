@@ -955,37 +955,58 @@ void OpdsBookBrowserActivity::loadGridPageCovers(const GridLayout& layout, const
   // same way a feed fetch failure already does via saveOpdsDiagnosticLog().
   int coverFailures = 0;
 
-  // One TLS session for the whole page. These are up to itemsPerPage back-to-back GETs
-  // to a single origin, and since the catalogue moved to https every one of them was
-  // paying its own wolfSSL handshake -- the largest transient allocation on this path,
-  // on a heap this walk has already fragmented. Held only while covers are actually
-  // being fetched, and closed before the grid is drawn.
-  const HttpDownloader::KeepAliveScope coverSession;
+  // The feed's declared type decides, plus the route as a fallback: Core marks the
+  // derivative link type="image/png", and a Library entry may carry no type at all
+  // (its cover resolves in two tiers, so naming the media type would cost a query
+  // per entry) -- in which case the /cover/eink route still identifies it.
+  const auto isPngCover = [](const OpdsEntry& entry) {
+    return entry.coverPng || entry.coverHref.find("/cover/eink") != std::string::npos;
+  };
+  const auto needsCover = [&](const OpdsEntry& entry) {
+    return !entry.coverHref.empty() &&
+           !Storage.exists(getOpdsCoverCachePath(entry.id, layout.coverWidth, layout.coverHeight).c_str());
+  };
+  const auto showProgress = [&](const int step, const int steps) {
+    if (!showingLoading) {
+      showingLoading = true;
+      popupRect = GUI.drawPopup(renderer, tr(STR_LOADING_POPUP));
+    }
+    GUI.fillPopupProgress(renderer, popupRect, 10 + (step * 90) / std::max(1, steps));
+  };
 
+  // Phase 1: fetch every missing cover's raw bytes over ONE TLS session -- up to
+  // itemsPerPage back-to-back GETs to one origin, so one handshake instead of one
+  // each. Phase 2 decodes after the session is gone: the PNG decoder needs ~11KB
+  // contiguous, and with the session held the X3's largest block was ~7KB, so every
+  // cover was downloaded and then thrown away undecoded.
+  {
+    const HttpDownloader::KeepAliveScope coverSession;
+    for (int i = pageStart; i < pageEnd; i++) {
+      const auto& entry = entries[layout.bookStart + i];
+      if (needsCover(entry)) {
+        showProgress(processedCount, totalToProcess * 2);
+        if (!hasHeapForCoverWork(isPngCover(entry))) {
+          // Heap this low does not recover within a loop; the rest of the page stays
+          // uncached and is picked up on a later visit.
+          saveHeapGuardLog("Cover fetch stopped early at book %d/%d (png=%d)", i - pageStart + 1, totalToProcess,
+                           isPngCover(entry) ? 1 : 0);
+          break;
+        }
+        // Failures are counted once, in phase 2, by what is still uncached.
+        fetchOpdsCoverRaw(entry, server.username, server.password, layout.coverWidth, layout.coverHeight);
+      }
+      processedCount++;
+    }
+  }
+
+  // Phase 2: decode what was fetched, session closed.
+  processedCount = totalToProcess;
   for (int i = pageStart; i < pageEnd; i++) {
     const auto& entry = entries[layout.bookStart + i];
-    if (!entry.coverHref.empty() &&
-        !Storage.exists(getOpdsCoverCachePath(entry.id, layout.coverWidth, layout.coverHeight).c_str())) {
-      if (!showingLoading) {
-        showingLoading = true;
-        popupRect = GUI.drawPopup(renderer, tr(STR_LOADING_POPUP));
-      }
-      GUI.fillPopupProgress(renderer, popupRect, 10 + (processedCount * 90) / totalToProcess);
-      // The feed's declared type decides, plus the route as a fallback: Core marks the
-      // derivative link type="image/png", and a Library entry may carry no type at all
-      // (its cover resolves in two tiers, so naming the media type would cost a query
-      // per entry) -- in which case the /cover/eink route still identifies it.
-      const bool coverIsPng = entry.coverPng || entry.coverHref.find("/cover/eink") != std::string::npos;
-      if (!hasHeapForCoverWork(coverIsPng)) {
-        // Stop for this page rather than skipping one and trying the next: heap this
-        // low does not recover within a loop, and each further attempt is another
-        // chance to abort. The uncached covers stay uncached and are picked up on a
-        // later visit, when the walk that fragmented the heap is behind us.
-        saveHeapGuardLog("Cover fetch stopped early at book %d/%d (png=%d)", i - pageStart + 1, totalToProcess,
-                         coverIsPng ? 1 : 0);
-        break;
-      }
-      if (!ensureOpdsCoverCached(entry, server.username, server.password, layout.coverWidth, layout.coverHeight)) {
+    if (needsCover(entry)) {
+      showProgress(processedCount, totalToProcess * 2);
+      convertOpdsCoverRaw(entry, layout.coverWidth, layout.coverHeight);
+      if (!Storage.exists(getOpdsCoverCachePath(entry.id, layout.coverWidth, layout.coverHeight).c_str())) {
         coverFailures++;
       }
     }

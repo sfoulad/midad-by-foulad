@@ -18,7 +18,6 @@
 #include "util/RollingSdLog.h"
 
 namespace {
-constexpr char TEMP_PATH[] = "/.crosspoint/opds_covers/.tmp_cover";
 
 // Which decoder the downloaded bytes actually need.
 //
@@ -106,44 +105,58 @@ std::string getOpdsCoverCachePath(const std::string& entryId, int width, int hei
   return OpdsCoverCachePath::build(entryId, width, height);
 }
 
-bool ensureOpdsCoverCached(const OpdsEntry& entry, const std::string& username, const std::string& password, int width,
-                           int height) {
-  if (entry.coverHref.empty()) {
-    return false;
-  }
+namespace {
+// Raw (undecoded) download of one cover, kept next to its BMP between the two
+// phases of fetchOpdsCoverRaw() / convertOpdsCoverRaw().
+std::string rawPathFor(const std::string& cachePath) { return cachePath + ".raw"; }
 
-  // Route CLASS, computed once. Nothing below logs the URL itself: a cover href is
-  // server-chosen and may carry signed query parameters, so only the classification
-  // (derivative vs full-size original) is ever written to serial or to the SD log.
-  const bool einkRoute = entry.coverHref.find("/cover/eink") != std::string::npos;
+// True when a valid cached BMP exists; removes a corrupt one so it is refetched.
+bool hasValidCachedCover(const std::string& cachePath) {
+  if (!Storage.exists(cachePath.c_str())) return false;
+  // A partial file left behind by an interrupted download/conversion would otherwise
+  // look "already cached" forever and never get a chance to re-download.
+  if (Bitmap::isValidCachedBmp(cachePath)) return true;
+  LOG_ERR("OPDSCOVER", "Cached cover BMP is corrupt, re-fetching: %s", cachePath.c_str());
+  Storage.remove(cachePath.c_str());
+  return false;
+}
+}  // namespace
 
+bool fetchOpdsCoverRaw(const OpdsEntry& entry, const std::string& username, const std::string& password,
+                       const int width, const int height) {
+  if (entry.coverHref.empty()) return false;
   const std::string cachePath = getOpdsCoverCachePath(entry.id, width, height);
-  if (Storage.exists(cachePath.c_str())) {
-    // Already cached -- but confirm it's a complete, well-formed BMP first. A partial file
-    // left behind by an interrupted download/conversion would otherwise look "already cached"
-    // forever and never get a chance to re-download.
-    if (Bitmap::isValidCachedBmp(cachePath)) return true;
-    LOG_ERR("OPDSCOVER", "Cached cover BMP is corrupt, re-fetching: %s", cachePath.c_str());
-    Storage.remove(cachePath.c_str());
-  }
+  if (hasValidCachedCover(cachePath)) return true;
+  const std::string rawPath = rawPathFor(cachePath);
+  if (Storage.exists(rawPath.c_str())) return true;
 
+  // Route CLASS only: a cover href is server-chosen and may carry signed query
+  // parameters, so the URL itself is never logged.
+  const bool einkRoute = entry.coverHref.find("/cover/eink") != std::string::npos;
   Storage.mkdir(OpdsCoverCachePath::DIR);
-
-  // Downloaded once at a time (loadGridPageCovers walks covers sequentially),
-  // so a single fixed temp filename is safe — no concurrent writers.
-  const auto downloadResult =
-      HttpDownloader::downloadToFile(entry.coverHref, TEMP_PATH, nullptr, nullptr, username, password);
-  if (downloadResult != HttpDownloader::OK) {
+  if (HttpDownloader::downloadToFile(entry.coverHref, rawPath, nullptr, nullptr, username, password) !=
+      HttpDownloader::OK) {
     LOG_ERR("OPDSCOVER", "Failed to download cover: route=%s", einkRoute ? "eink" : "full");
+    Storage.remove(rawPath.c_str());
     return false;
   }
+  return true;
+}
+
+bool convertOpdsCoverRaw(const OpdsEntry& entry, const int width, const int height) {
+  const std::string cachePath = getOpdsCoverCachePath(entry.id, width, height);
+  if (hasValidCachedCover(cachePath)) return true;
+  const std::string rawPath = rawPathFor(cachePath);
+  const bool einkRoute = entry.coverHref.find("/cover/eink") != std::string::npos;
 
   // Opened and sniffed BEFORE the heap gate: what this decode costs depends entirely on
   // the format, and judging a 4KB PNG by the JPEG decoder's requirements is what kept
   // Core's e-ink derivative from ever being decoded.
+  // No raw file means the fetch already failed (and was counted) or was skipped.
+  if (!Storage.exists(rawPath.c_str())) return false;
   HalFile src;
-  if (!Storage.openFileForRead("OPDSCOVER", TEMP_PATH, src)) {
-    Storage.remove(TEMP_PATH);
+  if (!Storage.openFileForRead("OPDSCOVER", rawPath, src)) {
+    Storage.remove(rawPath.c_str());
     return false;
   }
   const bool isPng = downloadedCoverIsPng(src, entry.coverPng ? "image/png" : "");
@@ -155,9 +168,8 @@ bool ensureOpdsCoverCached(const OpdsEntry& entry, const std::string& username, 
     // The download itself (HTTP/TLS buffers, chunked reads) can fragment the heap enough
     // to make the decode below -- or even the string work already ahead of it -- unsafe,
     // regardless of how healthy heap looked when the caller checked before starting this
-    // cover. Bail before touching the decoder; the downloaded temp file is discarded, and
-    // this cover is simply left uncached for a later, healthier visit (same trade
-    // loadGridPageCovers already makes for its own pre-loop check).
+    // cover. Bail before touching the decoder; the raw download is kept so a later,
+    // healthier visit decodes it without fetching again.
     LOG_ERR("OPDSCOVER", "Skipping decode, low heap after download: free=%u largest=%u",
             static_cast<unsigned>(ESP.getFreeHeap()), static_cast<unsigned>(ESP.getMaxAllocHeap()));
     // Forced past the debugLoggingEnabled gate (see RollingSdLog::append) -- this is the
@@ -176,8 +188,6 @@ bool ensureOpdsCoverCached(const OpdsEntry& entry, const std::string& username, 
       RollingSdLog::appendRaw(DebugLog::PATH, line, std::min<size_t>(static_cast<size_t>(len), sizeof(line) - 1),
                               DebugLog::MAX_LINES, /*force=*/true);
     }
-    src.close();
-    Storage.remove(TEMP_PATH);
     return false;
   }
 
@@ -185,7 +195,7 @@ bool ensureOpdsCoverCached(const OpdsEntry& entry, const std::string& username, 
   if (!Storage.openFileForWrite("OPDSCOVER", cachePath, dst)) {
     // Close before removing the path this handle still holds open.
     src.close();
-    Storage.remove(TEMP_PATH);
+    Storage.remove(rawPath.c_str());
     return false;
   }
 
@@ -200,7 +210,7 @@ bool ensureOpdsCoverCached(const OpdsEntry& entry, const std::string& username, 
   // Explicitly close() files before Storage.remove() on the same paths.
   src.close();
   dst.close();
-  Storage.remove(TEMP_PATH);
+  Storage.remove(rawPath.c_str());
 
   if (!success) {
     LOG_ERR("OPDSCOVER", "Failed to convert cover to BMP: route=%s fmt=%s", einkRoute ? "eink" : "full",
@@ -208,6 +218,11 @@ bool ensureOpdsCoverCached(const OpdsEntry& entry, const std::string& username, 
     Storage.remove(cachePath.c_str());
   }
   return success;
+}
+
+bool ensureOpdsCoverCached(const OpdsEntry& entry, const std::string& username, const std::string& password, int width,
+                           int height) {
+  return fetchOpdsCoverRaw(entry, username, password, width, height) && convertOpdsCoverRaw(entry, width, height);
 }
 
 bool clearOpdsCoverCache() {
