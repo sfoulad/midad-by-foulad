@@ -358,6 +358,18 @@ int BaseTheme::getListPageItems(int contentHeight, bool hasSubtitle) const {
   return std::max(1, contentHeight / rowStep);
 }
 
+int BaseTheme::listIndexAt(const Rect rect, const int itemCount, const int selectedIndex, const bool hasSubtitle,
+                           const int x, const int y) const {
+  const int rowStep = getListRowStep(hasSubtitle);
+  if (rowStep <= 0 || itemCount <= 0) return -1;
+  if (x < rect.x || x >= rect.x + rect.width || y < rect.y || y >= rect.y + rect.height) return -1;
+  const int pageItems = std::max(1, rect.height / rowStep);
+  const int pageStart = std::max(0, selectedIndex) / pageItems * pageItems;
+  const int row = (y - rect.y) / rowStep;
+  const int index = pageStart + row;
+  return (row < pageItems && index < itemCount) ? index : -1;
+}
+
 void BaseTheme::drawList(const GfxRenderer& renderer, Rect rect, int itemCount, int selectedIndex,
                          const std::function<std::string(int index)>& rowTitle,
                          const std::function<std::string(int index)>& rowSubtitle,

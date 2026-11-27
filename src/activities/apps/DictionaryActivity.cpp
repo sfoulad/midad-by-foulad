@@ -181,6 +181,17 @@ void DictionaryActivity::loop() {
     return;
   }
 
+  int tapX = 0;
+  int tapY = 0;
+  if (mappedInput.wasScreenTapped(tapX, tapY)) {
+    const int hit = GUI.listIndexAt(listRect(), totalItems, selectedIndex, !entries.empty(), tapX, tapY);
+    if (hit >= 0) {
+      selectedIndex = hit;
+      selectCurrent();
+      return;
+    }
+  }
+
   buttonNavigator.onNext([this, totalItems] {
     if (totalItems > 0) {
       selectedIndex = ButtonNavigator::nextIndex(selectedIndex, totalItems);
@@ -207,12 +218,24 @@ void DictionaryActivity::loop() {
   });
 }
 
+// The menu rows alone while no dictionary is installed; the full content area
+// once the dictionary rows (which carry subtitles) follow them.
+Rect DictionaryActivity::listRect() const {
+  const auto& metrics = UITheme::getInstance().getMetrics();
+  const int contentTop = metrics.topPadding + metrics.headerHeight + metrics.verticalSpacing;
+  if (DICTIONARIES.getEntries().empty()) {
+    return Rect{0, contentTop, renderer.getScreenWidth(), metrics.listRowHeight * DICTIONARY_ACTION_COUNT};
+  }
+  const int contentHeight =
+      renderer.getScreenHeight() - contentTop - metrics.buttonHintsHeight - metrics.verticalSpacing * 2;
+  return Rect{0, contentTop, renderer.getScreenWidth(), contentHeight};
+}
+
 void DictionaryActivity::render(RenderLock&&) {
   renderer.clearScreen();
   const auto& metrics = UITheme::getInstance().getMetrics();
   const auto& entries = DICTIONARIES.getEntries();
   const int pageWidth = renderer.getScreenWidth();
-  const int pageHeight = renderer.getScreenHeight();
 
   // vcodex draws a date in the header (their fork's HeaderDateUtils); ours
   // shows the active dictionary label as the plain header subtitle instead.
@@ -222,7 +245,6 @@ void DictionaryActivity::render(RenderLock&&) {
   GUI.drawHeader(renderer, Rect{0, metrics.topPadding, pageWidth, metrics.headerHeight}, headerTitle.c_str());
 
   const int contentTop = metrics.topPadding + metrics.headerHeight + metrics.verticalSpacing;
-  const int contentHeight = pageHeight - contentTop - metrics.buttonHintsHeight - metrics.verticalSpacing * 2;
   const int activeIndex = DICTIONARIES.getActiveIndex();
 
   auto textSizeLabel = []() -> const char* {
@@ -238,8 +260,7 @@ void DictionaryActivity::render(RenderLock&&) {
 
   if (entries.empty()) {
     GUI.drawList(
-        renderer, Rect{0, contentTop, pageWidth, metrics.listRowHeight * DICTIONARY_ACTION_COUNT},
-        DICTIONARY_ACTION_COUNT, selectedIndex,
+        renderer, listRect(), DICTIONARY_ACTION_COUNT, selectedIndex,
         [](int index) {
           if (index == ACTION_LOOKUP_WORD) return std::string(tr(STR_LOOKUP_WORD));
           if (index == ACTION_LOOKUP_HISTORY) return std::string(tr(STR_LOOKUP_HISTORY));
@@ -259,8 +280,7 @@ void DictionaryActivity::render(RenderLock&&) {
                               "/dictionaries/<language>/");
   } else {
     GUI.drawList(
-        renderer, Rect{0, contentTop, pageWidth, contentHeight},
-        static_cast<int>(entries.size()) + DICTIONARY_ACTION_COUNT, selectedIndex,
+        renderer, listRect(), static_cast<int>(entries.size()) + DICTIONARY_ACTION_COUNT, selectedIndex,
         [&entries](int index) {
           if (index == ACTION_LOOKUP_WORD) return std::string(tr(STR_LOOKUP_WORD));
           if (index == ACTION_LOOKUP_HISTORY) return std::string(tr(STR_LOOKUP_HISTORY));

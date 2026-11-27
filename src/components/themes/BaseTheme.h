@@ -307,6 +307,9 @@ class BaseTheme {
   virtual int getMenuRowHeight(const GfxRenderer& renderer) const;
   virtual int getListRowStep(bool hasSubtitle) const;
   virtual int getListPageItems(int contentHeight, bool hasSubtitle) const;
+  // Index of the drawList() row under a tap at (x, y), or -1. Same paging as
+  // drawList(): the page shown is the one holding selectedIndex.
+  int listIndexAt(Rect rect, int itemCount, int selectedIndex, bool hasSubtitle, int x, int y) const;
   virtual void drawList(const GfxRenderer& renderer, Rect rect, int itemCount, int selectedIndex,
                         const std::function<std::string(int index)>& rowTitle,
                         const std::function<std::string(int index)>& rowSubtitle = nullptr,

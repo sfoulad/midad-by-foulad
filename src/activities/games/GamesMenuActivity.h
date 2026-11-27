@@ -1,6 +1,7 @@
 #pragma once
 
 #include "activities/Activity.h"
+#include "components/UITheme.h"
 #include "util/ButtonNavigator.h"
 
 // Small picker shown when the user taps the "Games" tile in My Books (see
@@ -22,4 +23,5 @@ class GamesMenuActivity final : public Activity {
   int selectedIndex_ = 0;
 
   void launchSelected();
+  Rect listRect() const;
 };

@@ -34,9 +34,27 @@ void GamesMenuActivity::loop() {
     requestUpdate();
   });
 
+  int tapX = 0;
+  int tapY = 0;
+  if (mappedInput.wasScreenTapped(tapX, tapY)) {
+    const int hit = GUI.listIndexAt(listRect(), GAME_COUNT, selectedIndex_, false, tapX, tapY);
+    if (hit >= 0) {
+      selectedIndex_ = hit;
+      launchSelected();
+      return;
+    }
+  }
+
   if (mappedInput.wasPressed(MappedInputManager::Button::Confirm)) {
     launchSelected();
   }
+}
+
+Rect GamesMenuActivity::listRect() const {
+  const auto& metrics = UITheme::getInstance().getMetrics();
+  const int listTop = metrics.topPadding + metrics.headerHeight + metrics.verticalSpacing;
+  const int listHeight = renderer.getScreenHeight() - listTop - metrics.buttonHintsHeight - metrics.verticalSpacing;
+  return Rect{0, listTop, renderer.getScreenWidth(), listHeight};
 }
 
 void GamesMenuActivity::launchSelected() {
@@ -64,14 +82,10 @@ void GamesMenuActivity::render(RenderLock&&) {
 
   const auto& metrics = UITheme::getInstance().getMetrics();
   const auto pageWidth = renderer.getScreenWidth();
-  const auto pageHeight = renderer.getScreenHeight();
 
   GUI.drawHeader(renderer, Rect{0, metrics.topPadding, pageWidth, metrics.headerHeight}, tr(STR_GAMES));
 
-  const int listTop = metrics.topPadding + metrics.headerHeight + metrics.verticalSpacing;
-  const int listHeight = pageHeight - listTop - metrics.buttonHintsHeight - metrics.verticalSpacing;
-
-  GUI.drawList(renderer, Rect{0, listTop, pageWidth, listHeight}, GAME_COUNT, selectedIndex_, [](int index) {
+  GUI.drawList(renderer, listRect(), GAME_COUNT, selectedIndex_, [](int index) {
     switch (index) {
       case SNAKE:
         return tr(STR_SNAKE);
