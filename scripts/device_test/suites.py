@@ -127,6 +127,7 @@ SOAK_CYCLES = 15
 SOAK_TOLERANCE = 4096
 PAGE_TURNS = 5
 LIBRARY_TABS = 3       # Recent, Title, Author
+SETTINGS_CARDS = 6     # category cards on touch boards
 # Pixels allowed to differ between "before" and "after" frames of the same
 # page: the status bar clock and battery can tick between the two.
 SAME_PAGE_MAX_DIFF = 0.01
@@ -205,11 +206,21 @@ def detailed(r) -> None:
     """Read-only pass over every screen, tab, app and the reader, then a soak."""
     smoke(r)
 
-    # Settings: Confirm on the tab bar only steps tabs; a full lap ends where it began.
-    r.step("Settings: open on tab bar", goto("Settings"), expect="Settings")
-    for i in range(1, 8):
-        r.step(f"Settings: next tab ({i})", press("CONFIRM"), expect="Settings")
-    r.step("Settings: Back to Home", press("BACK"), expect="Home", shot=False)
+    if r.dev.state().touch:
+        # Touch boards open Settings on a category grid: open each card and Back
+        # out of it. Confirm is never pressed inside a category.
+        r.step("Settings: category grid", goto("Settings"), expect="Settings")
+        for i in range(SETTINGS_CARDS):
+            r.step(f"Settings: category {i + 1}", press("CONFIRM"), expect="Settings")
+            r.step(f"Settings: category {i + 1} Back", press("BACK"), expect="Settings", shot=False)
+            r.step(f"Settings: next card ({i + 1})", press("DOWN"), expect="Settings", shot=False)
+        r.step("Settings: Back to Home", press("BACK"), expect="Home", shot=False)
+    else:
+        # Confirm on the tab bar only steps tabs; a full lap ends where it began.
+        r.step("Settings: open on tab bar", goto("Settings"), expect="Settings")
+        for i in range(1, 8):
+            r.step(f"Settings: next tab ({i})", press("CONFIRM"), expect="Settings")
+        r.step("Settings: Back to Home", press("BACK"), expect="Home", shot=False)
 
     r.step("Library: open on tab bar", goto("Library"), expect="Library")
     for i in range(1, LIBRARY_TABS + 1):

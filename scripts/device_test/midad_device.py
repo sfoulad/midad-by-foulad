@@ -48,6 +48,7 @@ class DeviceState:
     screen_height: int
     uptime_ms: int
     raw: str = ""
+    touch: bool = False
 
 
 @dataclass
@@ -198,6 +199,7 @@ class MidadDevice:
                     screen_height=int(kv.get("sh", 0)),
                     uptime_ms=int(kv.get("uptime", 0)),
                     raw=line,
+                    touch=kv.get("touch") == "1",
                 )
         raise RuntimeError("STATE reply missing")
 

@@ -85,15 +85,15 @@ bool handlePress(const char* args) {
 void printState() {
   const uint64_t mac = ESP.getEfuseMac();
   logSerial.printf(
-      "STATE: activity=%s heap=%u maxAlloc=%u minHeap=%u w=%u h=%u sw=%d sh=%d uptime=%lu "
+      "STATE: activity=%s heap=%u maxAlloc=%u minHeap=%u w=%u h=%u sw=%d sh=%d touch=%d uptime=%lu "
       "mac=%02x:%02x:%02x:%02x:%02x:%02x\n",
       activityManager.currentActivityName(), static_cast<unsigned>(ESP.getFreeHeap()),
       static_cast<unsigned>(ESP.getMaxAllocHeap()), static_cast<unsigned>(ESP.getMinFreeHeap()),
       static_cast<unsigned>(display.getDisplayWidth()), static_cast<unsigned>(display.getDisplayHeight()),
-      renderer.getScreenWidth(), renderer.getScreenHeight(), millis(), static_cast<unsigned>(mac & 0xFF),
-      static_cast<unsigned>((mac >> 8) & 0xFF), static_cast<unsigned>((mac >> 16) & 0xFF),
-      static_cast<unsigned>((mac >> 24) & 0xFF), static_cast<unsigned>((mac >> 32) & 0xFF),
-      static_cast<unsigned>((mac >> 40) & 0xFF));
+      renderer.getScreenWidth(), renderer.getScreenHeight(), mappedInputManager.hasTouch() ? 1 : 0, millis(),
+      static_cast<unsigned>(mac & 0xFF), static_cast<unsigned>((mac >> 8) & 0xFF),
+      static_cast<unsigned>((mac >> 16) & 0xFF), static_cast<unsigned>((mac >> 24) & 0xFF),
+      static_cast<unsigned>((mac >> 32) & 0xFF), static_cast<unsigned>((mac >> 40) & 0xFF));
 }
 
 // Opens a screen that is normally pushed from Apps or Home. With no parent on
@@ -126,6 +126,11 @@ bool handleGoto(const char* screen) {
   } else if (strcmp(screen, "Plugins") == 0) {
     activityManager.goToPlugins(false);
   } else if (strcmp(screen, "Quran") == 0) {
+    // Same extraction the Apps tile does, without flipping the Quran toggle.
+    if (!QuranBook::ensureExtracted()) {
+      logSerial.printf("GOTO: Quran extraction failed\n");
+      return true;
+    }
     activityManager.goToReader(QuranBook::PATH);
   } else if (strcmp(screen, "Games") == 0) {
     openStandalone<GamesMenuActivity>();
