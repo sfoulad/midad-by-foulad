@@ -222,6 +222,19 @@ void OpdsBookBrowserActivity::loop() {
     return;
   }
 
+  if (state == BrowserState::BROWSING) {
+    const int coverPage = pendingCoverPageStart.exchange(NO_GRID_PAGE_LOADED);
+    if (coverPage != NO_GRID_PAGE_LOADED) {
+      // Hold the render lock so the render task cannot draw this page while its
+      // covers (and the progress popup) are being written.
+      RenderLock lock(*this);
+      const GridLayout layout = computeGridLayout();
+      if (layout.isGridPage && !entries.empty() && loadedGridPageStart != coverPage) {
+        loadGridPageCovers(layout, coverPage);
+      }
+    }
+  }
+
   if (state == BrowserState::CHECK_WIFI || state == BrowserState::LOADING) {
     if (mappedInput.wasReleased(MappedInputManager::Button::Back)) {
       state == BrowserState::CHECK_WIFI ? onGoHome() : navigateBack();
@@ -242,17 +255,19 @@ void OpdsBookBrowserActivity::loop() {
     // selector vanished.
     const bool onGridItem = !entries.empty() && isGridItem(entries[selectorIndex]);
 
-    if (mappedInput.wasReleased(MappedInputManager::Button::Confirm)) {
-      if (!entries.empty()) {
-        const auto& entry = entries[selectorIndex];
-        if (entry.type == OpdsEntryType::SEARCH) {
-          launchSearch();
-        } else if (entry.type == OpdsEntryType::BOOK) {
-          downloadBook(entry);
-        } else {
-          navigateToEntry(entry);
-        }
+    int tapX = 0;
+    int tapY = 0;
+    if (mappedInput.wasScreenTapped(tapX, tapY)) {
+      const int hit = entryIndexAt(layout, tapX, tapY);
+      if (hit >= 0) {
+        selectorIndex = hit;
+        activateSelected();
+        return;
       }
+    }
+
+    if (mappedInput.wasReleased(MappedInputManager::Button::Confirm)) {
+      activateSelected();
     } else if (mappedInput.wasReleased(MappedInputManager::Button::Back)) {
       navigateBack();
     }
@@ -352,12 +367,19 @@ void OpdsBookBrowserActivity::loop() {
 
       buttonNavigator.onRelease({MappedInputManager::Button::Up}, moveUp);
       buttonNavigator.onRelease({MappedInputManager::Button::Down}, moveDown);
-      buttonNavigator.onRelease({MappedInputManager::Button::Right}, moveRight);
-      buttonNavigator.onRelease({MappedInputManager::Button::Left}, moveLeft);
+      // A mirrored (RTL) grid puts the next book on the left, so the physical
+      // Left/Right buttons swap to keep moving the way they point.
+      const bool rtlGrid = I18N.isRtl();
+      const std::function<void()> towardRight =
+          rtlGrid ? std::function<void()>(moveLeft) : std::function<void()>(moveRight);
+      const std::function<void()> towardLeft =
+          rtlGrid ? std::function<void()>(moveRight) : std::function<void()>(moveLeft);
+      buttonNavigator.onRelease({MappedInputManager::Button::Right}, towardRight);
+      buttonNavigator.onRelease({MappedInputManager::Button::Left}, towardLeft);
       buttonNavigator.onContinuous({MappedInputManager::Button::Up}, moveUp);
       buttonNavigator.onContinuous({MappedInputManager::Button::Down}, moveDown);
-      buttonNavigator.onContinuous({MappedInputManager::Button::Right}, moveRight);
-      buttonNavigator.onContinuous({MappedInputManager::Button::Left}, moveLeft);
+      buttonNavigator.onContinuous({MappedInputManager::Button::Right}, towardRight);
+      buttonNavigator.onContinuous({MappedInputManager::Button::Left}, towardLeft);
     } else {
       // Selection is in a nav strip (top or bottom) of a grid page: a small
       // flat list scoped to that strip; Up/Down hand off to/from the grid.
@@ -587,7 +609,7 @@ void OpdsBookBrowserActivity::render(RenderLock&&) {
   }
 
   if (layout.isGridPage && !entries.empty() && loadedGridPageStart != gridPageStart) {
-    loadGridPageCovers(layout, gridPageStart);
+    pendingCoverPageStart.store(gridPageStart);
   }
 }
 
@@ -619,7 +641,7 @@ bool OpdsBookBrowserActivity::canFastRepaintSelector() const {
 }
 
 void OpdsBookBrowserActivity::drawGridSelectionRing(const GridLayout& layout, const int slot, const bool black) const {
-  const int col = slot % layout.columns;
+  const int col = gridColumnForSlot(layout, slot);
   const int row = slot / layout.columns;
   const int titleHeight = getGridTitleHeight();
   const int cellX = gridStartXFor(layout) + col * (layout.coverWidth + GRID_GUTTER);
@@ -642,6 +664,72 @@ int OpdsBookBrowserActivity::gridTopFor(const GridLayout& layout) const {
 // Extracted so the full-page render and the selector fast path draw a cell through exactly
 // the same code -- two copies of this would drift, and a cell that renders differently
 // depending on which path touched it is the kind of bug that only shows up on device.
+void OpdsBookBrowserActivity::activateSelected() {
+  if (entries.empty()) return;
+  const auto& entry = entries[selectorIndex];
+  if (entry.type == OpdsEntryType::SEARCH) {
+    launchSearch();
+  } else if (entry.type == OpdsEntryType::BOOK) {
+    downloadBook(entry);
+  } else {
+    navigateToEntry(entry);
+  }
+}
+
+// Arabic/Persian UI fills each grid row from the right, like the Apps grid. The
+// mapping is its own inverse, so it also turns a tapped column back into a slot.
+int OpdsBookBrowserActivity::gridColumnForSlot(const GridLayout& layout, const int slot) const {
+  const int col = slot % layout.columns;
+  return I18N.isRtl() ? layout.columns - 1 - col : col;
+}
+
+int OpdsBookBrowserActivity::entryIndexAt(const GridLayout& layout, const int x, const int y) const {
+  if (entries.empty() || x < 0 || y < GRID_CONTENT_TOP) return -1;
+  const int rowHeight = getListRowHeight();
+  if (rowHeight <= 0) return -1;
+
+  if (!layout.isGridPage) {
+    const int pageItems = getListPageItems(rowHeight);
+    const int pageStartIndex = selectorIndex / pageItems * pageItems;
+    const int row = (y - GRID_CONTENT_TOP) / rowHeight;
+    const int index = pageStartIndex + row;
+    if (row >= pageItems || index >= static_cast<int>(entries.size())) return -1;
+    return index;
+  }
+
+  // Nav strip above the grid.
+  const int topRow = (y - GRID_CONTENT_TOP) / rowHeight;
+  if (topRow < layout.topNavCount) return topRow;
+
+  // Nav strip below the grid.
+  const int pageHeight = renderer.getScreenHeight();
+  const int bottomCount = static_cast<int>(entries.size()) - layout.bottomNavStart;
+  if (bottomCount > 0) {
+    const int bottomTop = pageHeight - GRID_BOTTOM_MARGIN - bottomCount * rowHeight;
+    if (y >= bottomTop) {
+      const int row = (y - bottomTop) / rowHeight;
+      return row < bottomCount ? layout.bottomNavStart + row : -1;
+    }
+  }
+
+  // Grid cells, on the page render() shows for the current selection.
+  const bool selectionInGrid = isGridItem(entries[selectorIndex]);
+  const int localSelector = selectionInGrid ? selectorIndex - layout.bookStart : 0;
+  const int gridPageStart = (localSelector / layout.itemsPerPage) * layout.itemsPerPage;
+  const int cellW = layout.coverWidth + GRID_GUTTER;
+  const int cellH = layout.coverHeight + getGridTitleHeight() + GRID_GUTTER;
+  const int relX = x - gridStartXFor(layout);
+  const int relY = y - gridTopFor(layout);
+  if (relX < 0 || relY < 0 || cellW <= 0 || cellH <= 0) return -1;
+  const int visualCol = relX / cellW;
+  const int row = relY / cellH;
+  if (visualCol >= layout.columns || relX % cellW >= layout.coverWidth) return -1;
+  const int slot = row * layout.columns + gridColumnForSlot(layout, visualCol);
+  const int pageCount = std::min(layout.itemsPerPage, layout.bookCount - gridPageStart);
+  if (slot >= pageCount) return -1;
+  return layout.bookStart + gridPageStart + slot;
+}
+
 void OpdsBookBrowserActivity::drawGridCell(const GridLayout& layout, const int pageStart, const int slot,
                                            const bool eraseFirst) const {
   const int bookIdx = layout.bookStart + pageStart + slot;
@@ -649,7 +737,7 @@ void OpdsBookBrowserActivity::drawGridCell(const GridLayout& layout, const int p
   const auto& entry = entries[bookIdx];
 
   const int titleHeight = getGridTitleHeight();
-  const int col = slot % layout.columns;
+  const int col = gridColumnForSlot(layout, slot);
   const int row = slot / layout.columns;
   const int cellX = gridStartXFor(layout) + col * (layout.coverWidth + GRID_GUTTER);
   const int cellY = gridTopFor(layout) + row * (layout.coverHeight + titleHeight + GRID_GUTTER);
@@ -887,8 +975,7 @@ void OpdsBookBrowserActivity::loadGridPageCovers(const GridLayout& layout, const
       // derivative link type="image/png", and a Library entry may carry no type at all
       // (its cover resolves in two tiers, so naming the media type would cost a query
       // per entry) -- in which case the /cover/eink route still identifies it.
-      const bool coverIsPng =
-          entry.coverPng || entry.coverHref.find("/cover/eink") != std::string::npos;
+      const bool coverIsPng = entry.coverPng || entry.coverHref.find("/cover/eink") != std::string::npos;
       if (!hasHeapForCoverWork(coverIsPng)) {
         // Stop for this page rather than skipping one and trying the next: heap this
         // low does not recover within a loop, and each further attempt is another
@@ -918,6 +1005,7 @@ void OpdsBookBrowserActivity::loadGridPageCovers(const GridLayout& layout, const
 
 void OpdsBookBrowserActivity::fetchFeed(const std::string& path) {
   loadedGridPageStart = NO_GRID_PAGE_LOADED;
+  pendingCoverPageStart.store(NO_GRID_PAGE_LOADED);
 
   // Free the PREVIOUS feed before fetching and parsing the next one.
   //
@@ -981,8 +1069,8 @@ void OpdsBookBrowserActivity::fetchFeed(const std::string& path) {
     // OpdsFeedParser sniffs the body: Atom (OPDS 1.x) or JSON (OPDS 2.0).
     OpdsFeedParser* const sink = parser.get();
     fetchOk = HttpDownloader::fetchUrl(
-        url, [sink](const uint8_t* data, const size_t len) { return sink->write(data, len) == len; },
-        server.username, server.password);
+        url, [sink](const uint8_t* data, const size_t len) { return sink->write(data, len) == len; }, server.username,
+        server.password);
     if (!fetchOk) {
       const auto failure = HttpDownloader::getLastFailure();
       if (failure.stage == HttpDownloader::FailStage::STATUS && failure.detail == 401) {
@@ -1313,7 +1401,6 @@ void OpdsBookBrowserActivity::downloadBook(const OpdsEntry& bookRef) {
 }
 
 void OpdsBookBrowserActivity::launchSearch() {
-  consumeConfirm = true;
   state = BrowserState::SEARCH_INPUT;
   requestUpdate();
 
@@ -1325,6 +1412,9 @@ void OpdsBookBrowserActivity::launchSearch() {
       std::make_unique<KeyboardEntryActivity>(renderer, mappedInput, tr(STR_SEARCH), "", 0, InputType::Text);
   startActivityForResult(std::move(keyboard), [this](const ActivityResult& result) {
     state = BrowserState::BROWSING;
+    // Swallow only a Confirm still held from the keyboard's OK; latching it
+    // unconditionally ate the first real Confirm after returning.
+    consumeConfirm = mappedInput.isPressed(MappedInputManager::Button::Confirm);
     if (!result.isCancelled) {
       performSearch(std::get<KeyboardResult>(result.data).text);
     } else {

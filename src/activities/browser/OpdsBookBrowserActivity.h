@@ -1,6 +1,8 @@
 #pragma once
+
 #include <OpdsEntry.h>
 
+#include <atomic>
 #include <string>
 #include <utility>
 #include <vector>
@@ -102,6 +104,10 @@ class OpdsBookBrowserActivity final : public Activity {
   static constexpr int GRID_BOTTOM_MARGIN = 40;     // reserved for button hints
   static constexpr int NO_GRID_PAGE_LOADED = -1;
   int loadedGridPageStart = NO_GRID_PAGE_LOADED;
+  // Grid page whose covers render() found missing. render() runs on the render
+  // task; covers are fetched by loop() on the main task, so every network request
+  // (and the shared keep-alive session) stays on one task.
+  std::atomic<int> pendingCoverPageStart{NO_GRID_PAGE_LOADED};
 
   // Total space reserved below a cover for its (up to GRID_TITLE_LINES-line) title caption.
   // Computed from actual font metrics rather than a fixed constant: the Arabic font's line
@@ -133,6 +139,12 @@ class OpdsBookBrowserActivity final : public Activity {
   // on the page, 0-based. `eraseFirst` clears the cell's footprint before drawing, which
   // the fast path needs because it paints over a live frame instead of a cleared one.
   void drawGridCell(const GridLayout& layout, int pageStart, int slot, bool eraseFirst) const;
+  // Entry under a screen tap at (x, y), or -1. Mirrors render()'s geometry for the
+  // plain list, the nav strips and the grid cells.
+  int entryIndexAt(const GridLayout& layout, int x, int y) const;
+  int gridColumnForSlot(const GridLayout& layout, int slot) const;
+  // What Confirm does on the selected entry: search, download or navigate.
+  void activateSelected();
 
   // Selector fast path helper: toggles only the 4px selection-ring border around a cell --
   // no SD read, no BMP decode, cover art and title untouched. The ring lives entirely in
