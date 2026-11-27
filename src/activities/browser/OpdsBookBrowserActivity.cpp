@@ -1066,6 +1066,10 @@ void OpdsBookBrowserActivity::fetchFeed(const std::string& path) {
       saveHeapGuardLog("OOM: feed parser (%u bytes)", static_cast<unsigned>(sizeof(OpdsFeedParser)));
       break;
     }
+    // Confirm on a book downloads it; there is no detail page, so a page's worth
+    // of descriptions (up to 500 chars each) is heap the X3 cannot spare while
+    // the TLS session is open -- it ran out mid-parse on a 12-book page.
+    parser->setCaptureDescriptions(false);
     // OpdsFeedParser sniffs the body: Atom (OPDS 1.x) or JSON (OPDS 2.0).
     OpdsFeedParser* const sink = parser.get();
     fetchOk = HttpDownloader::fetchUrl(

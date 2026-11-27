@@ -104,6 +104,7 @@ bool MidadSyncActivity::resolveBookId() {
     LOG_ERR("SYNC", "OOM: feed parser");
     return false;
   }
+  parser->setCaptureDescriptions(false);  // only ids and titles are matched here
   OpdsFeedParser* const sink = parser.get();
   if (!HttpDownloader::fetchUrl(
           url, [sink](const uint8_t* data, const size_t len) { return sink->write(data, len) == len; }, srv->username,
