@@ -65,6 +65,7 @@
 #include "RecentBooksStore.h"
 #include "SdCardFontSystem.h"
 #include "TasbihStore.h"
+#include "TestHooks.h"
 #include "WifiCredentialStore.h"
 #include "activities/Activity.h"
 #include "activities/ActivityManager.h"
@@ -983,6 +984,9 @@ void setup() {
   silentRebootPayload = 0;
 
   gpio.begin();
+#if MIDAD_TEST_HOOKS
+  testhooks::begin();
+#endif
   powerManager.begin();
 
   // First of two USB samples (second below, before display bring-up): the SOF
@@ -1598,6 +1602,10 @@ void loop() {
         logSerial.printf("RESTART: rebooting now\n");
         logSerial.flush();
         ESP.restart();
+#if MIDAD_TEST_HOOKS
+      } else if (testhooks::handleCommand(cmd.c_str())) {
+        // STATE / PRESS / GOTO / OPEN for scripts/device_test/
+#endif
       } else {
         handled = false;
       }

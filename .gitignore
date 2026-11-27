@@ -38,3 +38,6 @@ HANDOFF.md
 sdkconfig.sticky
 sdkconfig.x4pro
 flake.*
+
+# On-device test reports and screenshots (scripts/device_test/)
+device-test-runs/
