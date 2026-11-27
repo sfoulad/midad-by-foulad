@@ -116,6 +116,9 @@ class Runner:
                       "| Action | Median | Runs |", "|---|---|---|"]
             for label, med, samples in perf:
                 lines.append(f"| {label} | {med:.0f} ms | {', '.join(f'{x:.0f}' for x in samples)} |")
+        ebooks_log = getattr(self, "ebooks_log", None)
+        if ebooks_log:
+            lines += ["", "## Library log lines", "", "```", *ebooks_log, "```"]
         path = self.out / "report.md"
         path.write_text("\n".join(lines) + "\n", encoding="utf-8")
         return path

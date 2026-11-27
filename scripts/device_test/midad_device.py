@@ -172,6 +172,10 @@ class MidadDevice:
                 lines.append(line)
         return lines
 
+    def expect_restart(self, seconds: float = 20.0) -> None:
+        """The next restart within `seconds` is a designed one (silent restart)."""
+        self._restart_expected_until = time.time() + seconds
+
     def measure(self, cmd: str, quiet: float = 1.5, timeout: float = 45.0) -> tuple[float | None, int]:
         """Sends CMD:<cmd> and times it until the screen finishes updating.
 

@@ -8,6 +8,7 @@ user's front-button remap changes what they do -- run on default mapping.
 
 from __future__ import annotations
 
+import re
 import time
 
 # Screens CMD:GOTO can open, and the activity name each one lands on.
@@ -344,6 +345,76 @@ def performance(r) -> None:
     r.step("Perf: back Home", goto("Home"), expect="Home")
 
 
+# --- Midad account library (Home's Library tile) ---
+
+EBOOKS_LOG = re.compile(r"\[(OPDS|VTLS|HTTP|HTTPDL|WIFI|WiFi|NET|COVER|OPDSC|TLS|FOULAD)\]|MEMORY_E|-125|401|403|404|timeout|Timeout")
+
+
+def _ebooks_lines(dev, start: int) -> list[str]:
+    return [l for l in dev.log_lines[start:] if EBOOKS_LOG.search(l) and "Wait complete" not in l]
+
+
+def ebooks(r) -> None:
+    """Open the Midad account library, browse it read-only, and time it."""
+    dev = r.dev
+    dev.perf = getattr(dev, "perf", [])
+    r.step("Home before the library", goto("Home"), expect="Home")
+
+    def open_library(dev):
+        start = len(dev.log_lines)
+        ms, steps = dev.measure("GOTO Ebooks", quiet=6.0, timeout=120.0)
+        st = dev.state()
+        lines = _ebooks_lines(dev, start)
+        r.ebooks_log = getattr(r, "ebooks_log", []) + ["--- open ---"] + lines
+        dev.perf.append(("Open Midad library (until screen settles)", ms or 0.0, [ms or 0.0]))
+        note = f"{ms:.0f} ms to settle, on {st.activity}" if ms else f"no refresh, on {st.activity}"
+        feed = [l for l in lines if "feed loaded" in l]
+        if feed:
+            note += "; " + feed[-1].split("] ", 2)[-1]
+        errs = [l for l in lines if "[ERR]" in l]
+        if errs:
+            note += f"; {len(errs)} error line(s), first: " + errs[0].split("] ", 2)[-1][:160]
+        if st.activity != "OpdsBookBrowser":
+            raise AssertionError(note)
+        return note
+
+    r.step("Open Midad library", open_library)
+
+    def scroll(dev):
+        start = len(dev.log_lines)
+        ms, _ = dev.measure("PRESS DOWN 80", quiet=3.0, timeout=60.0)
+        r.ebooks_log += ["--- scroll ---"] + _ebooks_lines(dev, start)
+        return f"{ms:.0f} ms" if ms else "no refresh"
+
+    for i in range(1, 4):
+        r.step(f"Library: scroll {i}", scroll, expect="OpdsBookBrowser")
+
+    def leave(dev):
+        dev.expect_restart(30.0)  # leaving the catalog drops WiFi with a silent restart
+        dev.press("BACK", 80, 1.0)
+        end = time.time() + 40
+        st = None
+        while time.time() < end:
+            dev.drain(1.0)
+            try:
+                st = dev.state()
+            except Exception:  # noqa: BLE001 - port re-enumerating after the restart
+                continue
+            if st.activity == "Home":
+                break
+        dev.drain(HOME_SETTLE_S)
+        return f"back on {st.activity if st else '?'}"
+
+    r.step("Leave the library", leave, expect="Home")
+
+    def home_after(dev):
+        ms, _ = dev.measure("PRESS DOWN 80")
+        dev.perf.append(("Home: move selection after the library", ms or 0.0, [ms or 0.0]))
+        return f"{ms:.0f} ms" if ms else "no refresh"
+
+    r.step("Home speed after the library", home_after, expect="Home")
+
+
 SUITES = {
     "smoke": smoke,
     "file_browser": file_browser,
@@ -351,4 +422,5 @@ SUITES = {
     "detailed": detailed,
     "reader": reader,
     "performance": performance,
+    "ebooks": ebooks,
 }
