@@ -436,6 +436,14 @@ void CrossPointWebServerActivity::loop() {
       }
     }
 
+    // Read this pass's Back/Home before the request loop: the loop pumps input
+    // itself (every 64 iterations), and each pump clears the edges the main loop
+    // just sampled, so a short Back press was often lost.
+    if (mappedInput.wasReleased(MappedInputManager::Button::Back) || mappedInput.wasHomeGesture()) {
+      onGoHome();
+      return;
+    }
+
     // Handle web server requests - maximize throughput with watchdog safety
     if (webServer && webServer->isRunning()) {
       const unsigned long timeSinceLastHandleClient = millis() - lastHandleClientTime;
