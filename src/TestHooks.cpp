@@ -12,11 +12,21 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <utility>
 
+#include "MappedInputManager.h"
+#include "Memory.h"
+#include "QuranBook.h"
 #include "activities/ActivityManager.h"
+#include "activities/apps/GymActivity.h"
+#include "activities/apps/StopwatchActivity.h"
+#include "activities/apps/TasbihActivity.h"
+#include "activities/games/GamesMenuActivity.h"
+#include "activities/stats/StatsActivity.h"
 
 extern GfxRenderer renderer;
 extern ActivityManager activityManager;
+extern MappedInputManager mappedInputManager;
 
 namespace testhooks {
 namespace {
@@ -84,6 +94,18 @@ void printState() {
       static_cast<unsigned>((mac >> 40) & 0xFF));
 }
 
+// Opens a screen that is normally pushed from Apps or Home. With no parent on
+// the stack, its Back pops straight to Home.
+template <typename T, typename... Args>
+void openStandalone(Args&&... args) {
+  auto activity = makeUniqueNoThrow<T>(renderer, mappedInputManager, std::forward<Args>(args)...);
+  if (!activity) {
+    LOG_ERR("TEST", "OOM opening screen");
+    return;
+  }
+  activityManager.replaceActivity(std::move(activity));
+}
+
 bool handleGoto(const char* screen) {
   if (strcmp(screen, "Home") == 0) {
     activityManager.goHome();
@@ -101,6 +123,20 @@ bool handleGoto(const char* screen) {
     activityManager.goToDictionary();
   } else if (strcmp(screen, "Plugins") == 0) {
     activityManager.goToPlugins(false);
+  } else if (strcmp(screen, "Quran") == 0) {
+    activityManager.goToReader(QuranBook::PATH);
+  } else if (strcmp(screen, "Games") == 0) {
+    openStandalone<GamesMenuActivity>();
+  } else if (strcmp(screen, "Tasbih") == 0) {
+    openStandalone<TasbihActivity>();
+  } else if (strcmp(screen, "Stopwatch") == 0) {
+    openStandalone<StopwatchActivity>();
+  } else if (strcmp(screen, "Pomodoro") == 0) {
+    openStandalone<StopwatchActivity>(StopwatchActivity::Mode::Pomodoro);
+  } else if (strcmp(screen, "Gym") == 0) {
+    openStandalone<GymActivity>();
+  } else if (strcmp(screen, "Stats") == 0) {
+    openStandalone<StatsActivity>();
   } else {
     logSerial.printf("GOTO: unknown screen %s\n", screen);
     return true;
