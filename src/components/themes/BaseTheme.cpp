@@ -12,6 +12,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <cstring>
 #include <string>
 
 #include "I18n.h"
@@ -221,7 +222,10 @@ void BaseTheme::drawHintLabel(const GfxRenderer& renderer, const int fontId, con
 
   const int textHeight = renderer.getTextHeight(fontId);
   const int textWidth = renderer.getTextWidth(fontId, label);
-  if (textWidth <= maxTextWidth) {
+  // A single word cannot wrap without being split mid-word ("Downloa/d"), so it may
+  // use the padding as long as it stays clear of the border.
+  const bool singleWord = std::strchr(label, ' ') == nullptr;
+  if (textWidth <= maxTextWidth || (singleWord && textWidth <= boxWidth - 2)) {
     const int textY = boxTop + std::max(1, (boxHeight - textHeight) / 2);
     renderer.drawText(fontId, x + (boxWidth - 1 - textWidth) / 2, textY, label);
     return;
