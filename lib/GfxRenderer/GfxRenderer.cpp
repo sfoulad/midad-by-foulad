@@ -2654,6 +2654,9 @@ bool GfxRenderer::drawBitmap1Bit(const Bitmap& bitmap, const int x, const int y,
     memset(totalCount, 0, destW * sizeof(uint16_t));
   };
   int pendingDestY = -1;  // destination row currently accumulating (-1 = none)
+  // 16.16 fixed-point scale: the ESP32-C3 has no FPU, and a soft-float multiply plus
+  // floor() for every source pixel cost ~300ms per Home thumbnail.
+  const uint32_t scaleFx = isScaled ? static_cast<uint32_t>(scale * 65536.0f) : 0;
 
   for (int bmpY = 0; bmpY < bitmap.getHeight(); bmpY++) {
     // Read rows sequentially using readNextRow
@@ -2669,14 +2672,14 @@ bool GfxRenderer::drawBitmap1Bit(const Bitmap& bitmap, const int x, const int y,
     if (isScaled) {
       // bmpYOffset moves monotonically (up or down), so every source row of a
       // given destination row arrives consecutively: accumulate until it changes.
-      const int destY = static_cast<int>(std::floor(bmpYOffset * scale));
+      const int destY = static_cast<int>((static_cast<uint32_t>(bmpYOffset) * scaleFx) >> 16);
       if (pendingDestY >= 0 && destY != pendingDestY) {
         flushDestRow(pendingDestY);
       }
       pendingDestY = destY;
       for (int bmpX = 0; bmpX < bitmap.getWidth(); bmpX++) {
-        const int destX = static_cast<int>(std::floor(bmpX * scale));
-        if (destX < 0 || destX >= destW) continue;
+        const int destX = static_cast<int>((static_cast<uint32_t>(bmpX) * scaleFx) >> 16);
+        if (destX >= destW) continue;
         totalCount[destX]++;
         const uint8_t val = outputRow[bmpX / 4] >> (6 - ((bmpX * 2) % 8)) & 0x3;
         if (val < 3) blackCount[destX]++;
