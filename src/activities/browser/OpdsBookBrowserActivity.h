@@ -142,7 +142,7 @@ class OpdsBookBrowserActivity final : public Activity {
   // Entry under a screen tap at (x, y), or -1. Mirrors render()'s geometry for the
   // plain list, the nav strips and the grid cells.
   int entryIndexAt(const GridLayout& layout, int x, int y) const;
-  int gridColumnForSlot(const GridLayout& layout, int slot) const;
+  static int gridColumnForSlot(const GridLayout& layout, int slot);
   // What Confirm does on the selected entry: search, download or navigate.
   void activateSelected();
 

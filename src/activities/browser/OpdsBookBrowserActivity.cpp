@@ -680,7 +680,7 @@ void OpdsBookBrowserActivity::activateSelected() {
 
 // Arabic/Persian UI fills each grid row from the right, like the Apps grid. The
 // mapping is its own inverse, so it also turns a tapped column back into a slot.
-int OpdsBookBrowserActivity::gridColumnForSlot(const GridLayout& layout, const int slot) const {
+int OpdsBookBrowserActivity::gridColumnForSlot(const GridLayout& layout, const int slot) {
   const int col = slot % layout.columns;
   return I18N.isRtl() ? layout.columns - 1 - col : col;
 }

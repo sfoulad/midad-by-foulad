@@ -9,6 +9,7 @@
 #include <HalStorage.h>
 #include <InputManager.h>
 #include <Logging.h>
+#include <esp_ota_ops.h>
 
 #include <cstdio>
 #include <cstdlib>
@@ -207,16 +208,18 @@ bool handlePress(const char* args) {
 
 void printState() {
   const uint64_t mac = ESP.getEfuseMac();
+  const esp_partition_t* running = esp_ota_get_running_partition();
   logSerial.printf(
       "STATE: activity=%s heap=%u maxAlloc=%u minHeap=%u w=%u h=%u sw=%d sh=%d touch=%d uptime=%lu "
-      "mac=%02x:%02x:%02x:%02x:%02x:%02x\n",
+      "mac=%02x:%02x:%02x:%02x:%02x:%02x ver=%s slot=%s\n",
       activityManager.currentActivityName(), static_cast<unsigned>(ESP.getFreeHeap()),
       static_cast<unsigned>(ESP.getMaxAllocHeap()), static_cast<unsigned>(ESP.getMinFreeHeap()),
       static_cast<unsigned>(display.getDisplayWidth()), static_cast<unsigned>(display.getDisplayHeight()),
       renderer.getScreenWidth(), renderer.getScreenHeight(), mappedInputManager.hasTouch() ? 1 : 0, millis(),
       static_cast<unsigned>(mac & 0xFF), static_cast<unsigned>((mac >> 8) & 0xFF),
       static_cast<unsigned>((mac >> 16) & 0xFF), static_cast<unsigned>((mac >> 24) & 0xFF),
-      static_cast<unsigned>((mac >> 32) & 0xFF), static_cast<unsigned>((mac >> 40) & 0xFF));
+      static_cast<unsigned>((mac >> 32) & 0xFF), static_cast<unsigned>((mac >> 40) & 0xFF), CROSSPOINT_VERSION,
+      running ? running->label : "?");
 }
 
 // Opens a screen that is normally pushed from Apps or Home. With no parent on
