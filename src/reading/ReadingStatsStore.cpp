@@ -35,7 +35,6 @@ constexpr uint16_t MAX_FILE_DAYS = 4096;
 void formatReadingDuration(const uint32_t seconds, char* buf, const size_t len) {
   // Unit suffixes come from the translation, so Arabic and Persian read in their
   // own units; the numbers stay Western digits like the rest of the UI.
-  const char* h = tr(STR_DURATION_HOUR_SHORT);
   const char* m = tr(STR_DURATION_MINUTE_SHORT);
   if (seconds < 60) {
     snprintf(buf, len, "<1%s", m);
@@ -46,6 +45,7 @@ void formatReadingDuration(const uint32_t seconds, char* buf, const size_t len) 
   if (hours == 0) {
     snprintf(buf, len, "%lu%s", static_cast<unsigned long>(minutes), m);
   } else {
+    const char* h = tr(STR_DURATION_HOUR_SHORT);
     snprintf(buf, len, "%lu%s %lu%s", static_cast<unsigned long>(hours), h, static_cast<unsigned long>(minutes), m);
   }
 }

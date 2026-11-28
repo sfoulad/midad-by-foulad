@@ -532,7 +532,9 @@ HttpDownloader::DownloadError runPostJsonWolf(const std::string& url, const std:
   request += "Host: " + parts.host;
   if (parts.port != 443) request += ":" + std::to_string(parts.port);
   request += "\r\n";
-  request += "User-Agent: CrossPoint-ESP32-" CROSSPOINT_VERSION "\r\n";
+  request += "User-Agent: CrossPoint-ESP32-";
+  request += CROSSPOINT_VERSION;
+  request += "\r\n";
   request += std::string("Content-Type: ") + (contentType ? contentType : "application/json") + "\r\n";
   request += "Accept: application/json\r\n";
   // Same host-gated device identifier every other request carries, so
@@ -830,7 +832,9 @@ HttpDownloader::DownloadError runGetVerified(const std::string& startUrl, const 
     request += "Host: " + parts.host;
     if (parts.port != 443) request += ":" + std::to_string(parts.port);
     request += "\r\n";
-    request += "User-Agent: CrossPoint-ESP32-" CROSSPOINT_VERSION "\r\n";
+    request += "User-Agent: CrossPoint-ESP32-";
+    request += CROSSPOINT_VERSION;
+    request += "\r\n";
     // Credentials follow the same rule as every other path: never written once the
     // chain has left the origin they were issued for.
     if (originGuard.credentialsAllowed() && !username.empty() && !password.empty()) {
