@@ -2,6 +2,7 @@
 
 #include <Bitmap.h>
 #include <Epub.h>
+#include <FontCacheManager.h>
 #include <FsHelpers.h>
 #include <GfxRenderer.h>
 #include <HalStorage.h>
@@ -999,7 +1000,9 @@ void OpdsBookBrowserActivity::loadGridPageCovers(const GridLayout& layout, const
     }
   }
 
-  // Phase 2: decode what was fetched, session closed.
+  // Phase 2: decode what was fetched, session closed. The caller holds the render
+  // lock, so the font decompressor's glyph buffers can go too; the next draw rebuilds them.
+  if (auto* fcm = renderer.getFontCacheManager()) fcm->clearCache();
   processedCount = totalToProcess;
   for (int i = pageStart; i < pageEnd; i++) {
     const auto& entry = entries[layout.bookStart + i];
@@ -1052,6 +1055,19 @@ void OpdsBookBrowserActivity::fetchFeed(const std::string& path) {
           static_cast<unsigned>(ESP.getMaxAllocHeap()),
           static_cast<int>(ESP.getMaxAllocHeap()) - static_cast<int>(navMaxAllocBefore),
           static_cast<unsigned>(ESP.getFreeHeap()));
+  // The font decompressor's glyph buffers, allocated by the first list render and
+  // otherwise held for the process lifetime, sit between the TLS record buffer and
+  // the XML parser in the heap; on the X3 that was enough to run the parser out of
+  // memory a few levels deep. They are rebuilt on the next draw.
+  {
+    RenderLock lock(*this);
+    if (auto* fcm = renderer.getFontCacheManager()) {
+      const uint32_t freeBefore = ESP.getFreeHeap();
+      fcm->clearCache();
+      LOG_INF("OPDS", "font cache release: free %u -> %u, maxalloc=%u", static_cast<unsigned>(freeBefore),
+              static_cast<unsigned>(ESP.getFreeHeap()), static_cast<unsigned>(ESP.getMaxAllocHeap()));
+    }
+  }
   // Consume the auto-advance landing hint up front so a failed fetch can't
   // leave it armed for a later, unrelated navigation.
   const PendingGridSelect pendingSelect = pendingGridSelect;
