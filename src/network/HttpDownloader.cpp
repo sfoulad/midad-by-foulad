@@ -13,6 +13,7 @@
 #include <strings.h>  // strcasecmp, for the case-insensitive response-header match
 
 #include <algorithm>
+#include <array>
 #include <cctype>
 #include <cstdlib>
 #include <cstring>
@@ -43,6 +44,18 @@ extern "C" void wolfSSL_Arduino_Serial_Print(const char* const msg) { LOG_DBG("W
 #include <esp_http_client.h>
 
 namespace {
+
+// "CrossPoint-ESP32-<version>", formatted once. Joined at run time rather than by
+// literal concatenation, which cppcheck rejects as an unconfigured macro.
+const char* httpUserAgent() {
+  static const auto ua = [] {
+    std::array<char, 80> buf{};
+    snprintf(buf.data(), buf.size(), "CrossPoint-ESP32-%s", CROSSPOINT_VERSION);
+    return buf;
+  }();
+  return ua.data();
+}
+
 // RX holds the response headers. Smaller buffers leave enough contiguous heap
 // for mbedTLS on redirect-heavy OPDS feeds while still preserving the headers
 // we read directly (Location, Content-Length). Used by runGet()/runPostFile()/
@@ -278,7 +291,7 @@ HttpDownloader::DownloadError runGetWolf(const std::string& startUrl, const std:
     // setUserAgent replaces SecureHttpClient's built-in UA; addHeader would
     // append a second User-Agent header, which strict servers reject (aiohttp
     // answers 400 "Duplicate 'User-Agent' header found").
-    http->setUserAgent("CrossPoint-ESP32-" CROSSPOINT_VERSION);
+    http->setUserAgent(httpUserAgent());
     // setBasicAuth rather than a hand-built Authorization header: the client
     // formats it straight into the request line buffer, where the manual version
     // churned a credentials string, an Arduino String from base64::encode, the
@@ -532,8 +545,8 @@ HttpDownloader::DownloadError runPostJsonWolf(const std::string& url, const std:
   request += "Host: " + parts.host;
   if (parts.port != 443) request += ":" + std::to_string(parts.port);
   request += "\r\n";
-  request += "User-Agent: CrossPoint-ESP32-";
-  request += CROSSPOINT_VERSION;
+  request += "User-Agent: ";
+  request += httpUserAgent();
   request += "\r\n";
   request += std::string("Content-Type: ") + (contentType ? contentType : "application/json") + "\r\n";
   request += "Accept: application/json\r\n";
@@ -832,8 +845,8 @@ HttpDownloader::DownloadError runGetVerified(const std::string& startUrl, const 
     request += "Host: " + parts.host;
     if (parts.port != 443) request += ":" + std::to_string(parts.port);
     request += "\r\n";
-    request += "User-Agent: CrossPoint-ESP32-";
-    request += CROSSPOINT_VERSION;
+    request += "User-Agent: ";
+    request += httpUserAgent();
     request += "\r\n";
     // Credentials follow the same rule as every other path: never written once the
     // chain has left the origin they were issued for.
@@ -1096,7 +1109,7 @@ HttpDownloader::DownloadError runGet(const std::string& url, const std::string& 
     return HttpDownloader::HTTP_ERROR;
   }
 
-  esp_http_client_set_header(client, "User-Agent", "CrossPoint-ESP32-" CROSSPOINT_VERSION);
+  esp_http_client_set_header(client, "User-Agent", httpUserAgent());
   // Set on the handle, so it survives the manual redirect hops below (which
   // reopen the same client rather than building a new one).
   setDeviceSerialHeader(client, url);
@@ -1355,7 +1368,7 @@ HttpDownloader::DownloadError runPostFile(const std::string& url,
     return HttpDownloader::HTTP_ERROR;
   }
 
-  esp_http_client_set_header(client, "User-Agent", "CrossPoint-ESP32-" CROSSPOINT_VERSION);
+  esp_http_client_set_header(client, "User-Agent", httpUserAgent());
   setDeviceSerialHeader(client, url);
   const std::string contentType = "multipart/form-data; boundary=" + boundary;
   esp_http_client_set_header(client, "Content-Type", contentType.c_str());
@@ -1510,7 +1523,7 @@ HttpDownloader::DownloadError runDelete(const std::string& url, const std::strin
     return HttpDownloader::HTTP_ERROR;
   }
 
-  esp_http_client_set_header(client, "User-Agent", "CrossPoint-ESP32-" CROSSPOINT_VERSION);
+  esp_http_client_set_header(client, "User-Agent", httpUserAgent());
   setDeviceSerialHeader(client, url);
   if (!username.empty() && !password.empty()) {
     // Preemptive Basic auth, same convention as runGet -- don't wait for a 401.
@@ -1602,7 +1615,7 @@ HttpDownloader::DownloadError runPostJson(const std::string& url, const std::str
     return HttpDownloader::HTTP_ERROR;
   }
 
-  esp_http_client_set_header(client, "User-Agent", "CrossPoint-ESP32-" CROSSPOINT_VERSION);
+  esp_http_client_set_header(client, "User-Agent", httpUserAgent());
   setDeviceSerialHeader(client, url);
   esp_http_client_set_header(client, "Content-Type", "application/json");
   if (!username.empty() && !password.empty()) {
@@ -1912,7 +1925,7 @@ void applyCommonClientSetup(freeink::SecureHttpClient& http) {
   http.setFollowRedirects(0);
   // setUserAgent replaces SecureHttpClient's built-in UA; addHeader would
   // append a second User-Agent header, which strict servers reject.
-  http.setUserAgent("CrossPoint-ESP32-" CROSSPOINT_VERSION);
+  http.setUserAgent(httpUserAgent());
 }
 #endif
 

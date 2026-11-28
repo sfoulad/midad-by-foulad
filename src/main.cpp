@@ -1165,7 +1165,7 @@ void setup() {
       break;
   }
 
-  LOG_DBG("MAIN", "Starting CrossPoint version " CROSSPOINT_VERSION);
+  LOG_DBG("MAIN", "Starting CrossPoint version %s", CROSSPOINT_VERSION);
   {
     // Record what the loaded auto-sleep timeout actually resolves to -- separates "the
     // saved setting is wrong" from "the setting is right but something keeps resetting

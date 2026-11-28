@@ -86,7 +86,8 @@ int moveVerticalInGrid(const int currentIndex, const int totalItems, const int c
 // fetch/parse/auth failures below stay opt-in.
 void saveOpdsDiagnosticLog(const std::string& context, bool force = false) {
   if (!force && !DebugLogging::enabled()) return;
-  std::string info = "[OPDS-ERROR] CrossPoint version: " CROSSPOINT_VERSION;
+  std::string info = "[OPDS-ERROR] CrossPoint version: ";
+  info += CROSSPOINT_VERSION;
   info += " | Context: " + context;
   info += "\nLast logs:\n" + getLastLogs();
 
@@ -107,7 +108,7 @@ void saveOpdsDiagnosticLog(const std::string& context, bool force = false) {
 // since getLastLogs() is the expensive half.
 __attribute__((format(printf, 1, 2))) void saveHeapGuardLog(const char* fmt, ...) {
   char line[224];
-  int len = snprintf(line, sizeof(line), "[OPDS-ERROR] " CROSSPOINT_VERSION " free=%u largest=%u | ",
+  int len = snprintf(line, sizeof(line), "[OPDS-ERROR] %s free=%u largest=%u | ", CROSSPOINT_VERSION,
                      static_cast<unsigned>(ESP.getFreeHeap()), static_cast<unsigned>(ESP.getMaxAllocHeap()));
   if (len < 0) return;
   if (static_cast<size_t>(len) < sizeof(line)) {

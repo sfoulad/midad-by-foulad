@@ -75,7 +75,9 @@ void RecentBooksActivity::loadRecentBooks() {
   // every directory visited and how each entry was classified, so "a book on
   // the card isn't showing up" can be diagnosed from the SD card without a
   // serial capture. Appended as one block per scan.
-  std::string report = "[MYBOOKS] My Books scan -- CrossPoint version " CROSSPOINT_VERSION "\n";
+  std::string report = "[MYBOOKS] My Books scan -- CrossPoint version ";
+  report += CROSSPOINT_VERSION;
+  report += "\n";
   report += "recents in store: " + std::to_string(recentBooks.size()) + "\n";
 
   while (!dirs.empty() && dirsScanned < MAX_SCAN_DIRS && recentBooks.size() + discovered.size() < MAX_LIBRARY_BOOKS) {
