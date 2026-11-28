@@ -1,7 +1,6 @@
 #include "EpubReaderMenuActivity.h"
 
 #include <BlePageTurner.h>
-
 #include <FontCacheManager.h>
 #include <GfxRenderer.h>
 #include <HalFrontlight.h>
@@ -14,7 +13,6 @@
 
 #include "ArabicFontSystem.h"
 #include "ClippingStore.h"
-#include "ReaderLineSpacing.h"
 #include "CrossPointSettings.h"
 #include "DictionaryStore.h"
 #include "FouladEbooksConfig.h"
@@ -22,6 +20,7 @@
 #include "MidadAppSettings.h"
 #include "OpdsServerStore.h"
 #include "ReaderFontSizes.h"
+#include "ReaderLineSpacing.h"
 #include "ReaderPomodoro.h"
 #include "SdCardFontSystem.h"
 #include "components/UITheme.h"

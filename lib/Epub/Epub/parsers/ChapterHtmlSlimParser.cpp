@@ -5,8 +5,8 @@
 #include <HalStorage.h>
 #include <Logging.h>
 #include <Memory.h>
-#include <ScriptDetector.h>
 #include <MemoryManager.h>
+#include <ScriptDetector.h>
 #include <Utf8.h>
 #include <XmlParserUtils.h>
 #include <expat.h>

@@ -28,11 +28,11 @@
 #include "components/UITheme.h"
 #include "components/UiAppHelpers.h"  // list icons for the compare rows
 #include "fontIds.h"
-#include "util/DebugLog.h"
-#include "util/RollingSdLog.h"
 #include "network/WifiPowerSaveGuard.h"
+#include "util/DebugLog.h"
 #include "util/PluginEvents.h"
 #include "util/PluginHttp.h"
+#include "util/RollingSdLog.h"
 
 namespace fui = freeink::ui;
 

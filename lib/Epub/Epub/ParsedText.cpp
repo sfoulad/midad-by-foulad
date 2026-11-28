@@ -933,8 +933,8 @@ void ParsedText::layoutAndExtractLines(const GfxRenderer& renderer, const int fo
   // taking 60-90+ seconds with a custom Arabic SD font, vs under a second once
   // this is batched.
   if (arabicSdPrewarm) {
-    renderer.ensureSdCardFontReady(arabicFontId, segments.data(), segmentLens.data(), segments.size(),
-                                   words.size() > 1, hyphenationEnabled, styleMask);
+    renderer.ensureSdCardFontReady(arabicFontId, segments.data(), segmentLens.data(), segments.size(), words.size() > 1,
+                                   hyphenationEnabled, styleMask);
   }
 
   const int pageWidth = viewportWidth;
@@ -2056,10 +2056,10 @@ void ParsedText::extractLine(const size_t breakIndex, const int pageWidth, const
 
   const bool hasAnyKashida =
       std::any_of(kashidaExtraPxFinal.begin(), kashidaExtraPxFinal.end(), [](const uint16_t v) { return v != 0; });
-  auto block = makeUniqueNoThrow<TextBlock>(lineWords, lineXPos, lineWordStyles, outBoundaries, outSplitX, blockStyle,
-                                            hasAnyKashida ? kashidaExtraPxFinal : std::vector<uint16_t>{},
-                                            std::move(lineRubyTexts), std::move(lineLinks), sourceRanges,
-                                            paragraphStartWord);
+  auto block =
+      makeUniqueNoThrow<TextBlock>(lineWords, lineXPos, lineWordStyles, outBoundaries, outSplitX, blockStyle,
+                                   hasAnyKashida ? kashidaExtraPxFinal : std::vector<uint16_t>{},
+                                   std::move(lineRubyTexts), std::move(lineLinks), sourceRanges, paragraphStartWord);
   if (!block || !block->valid() || !attachWordFonts(*block)) {
     LOG_ERR("PTX", "Dropping line: TextBlock or arena allocation failed");
     droppedWords = true;  // see the non-focus branch above

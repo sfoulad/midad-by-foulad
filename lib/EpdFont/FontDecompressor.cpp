@@ -1,8 +1,8 @@
 #include "FontDecompressor.h"
 
 #include <Arduino.h>
-#include <HeapTrace.h>
 #include <FontAlloc.h>  // PSRAM-preferring font allocator (fiFontMalloc/Free)
+#include <HeapTrace.h>
 #include <Logging.h>
 #include <Memory.h>
 #include <Utf8.h>

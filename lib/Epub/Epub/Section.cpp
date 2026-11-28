@@ -211,8 +211,7 @@ void Section::writeSectionFileHeader(const ReaderRenderSpec& spec) {
                                    sizeof(spec.hyphenationEnabled) + sizeof(spec.embeddedStyle) +
                                    sizeof(spec.imageRendering) + sizeof(spec.focusReadingEnabled) +
                                    sizeof(spec.characterSpacing) + sizeof(spec.wordSpacingPercent) + sizeof(uint32_t) +
-                                   sizeof(uint32_t) +
-                                   sizeof(uint32_t) + sizeof(uint32_t) + sizeof(uint32_t),
+                                   sizeof(uint32_t) + sizeof(uint32_t) + sizeof(uint32_t) + sizeof(uint32_t),
                 "Header size mismatch");
   // Written as the incomplete sentinel; finalizeBuild() patches it to
   // SECTION_FILE_VERSION as the last step, committing the file.
@@ -572,8 +571,8 @@ bool Section::buildSomeMore(const int maxPages, bool (*yieldNow)()) {
   // Real-device crash: a chapter whose HTML is almost entirely one pathologically dense
   // paragraph (an AO3-via-FanFicFare export artifact -- hundreds of <p> tags with no page
   // break between them) can drive many parseStep() calls without ever completing a single
-  // page, so the maxPages exit check below never triggers until AFTER a page finishes. That runs this loop for the parse's full duration with no
-  // opportunity for FreeRTOS to service the task watchdog, which then resets the device
+  // page, so the maxPages exit check below never triggers until AFTER a page finishes. That runs this loop for the
+  // parse's full duration with no opportunity for FreeRTOS to service the task watchdog, which then resets the device
   // (CLAUDE.md's "Watchdog Timeout" debugging guidance -- same class as
   // the old TXT index-build loop). Unconditional and independent of maxPages and
   // yieldNow: this must feed the watchdog even on the createSectionFile() percent-jump

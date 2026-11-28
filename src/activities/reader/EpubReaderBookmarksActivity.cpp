@@ -2,9 +2,9 @@
 
 #include <GfxRenderer.h>
 #include <I18n.h>
-#include <util/BookmarkFile.h>
 #include <Logging.h>
 #include <Memory.h>
+#include <util/BookmarkFile.h>
 
 #include <algorithm>
 
