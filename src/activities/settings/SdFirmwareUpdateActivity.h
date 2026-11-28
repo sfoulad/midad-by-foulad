@@ -1,7 +1,6 @@
 #pragma once
 
 #include <string>
-#include <utility>
 
 #include "activities/Activity.h"
 
@@ -29,13 +28,8 @@ class SdFirmwareUpdateActivity : public Activity {
     FAILED,
   };
 
-  // presetPath skips the picker (the FWSD test hook); validation, confirmation and
-  // flashing run exactly as for a picked file.
-  explicit SdFirmwareUpdateActivity(GfxRenderer& renderer, MappedInputManager& mappedInput, bool recoveryMode = false,
-                                    std::string presetPath = {})
-      : Activity("SdFirmwareUpdate", renderer, mappedInput),
-        recoveryMode(recoveryMode),
-        presetPath(std::move(presetPath)) {}
+  explicit SdFirmwareUpdateActivity(GfxRenderer& renderer, MappedInputManager& mappedInput, bool recoveryMode = false)
+      : Activity("SdFirmwareUpdate", renderer, mappedInput), recoveryMode(recoveryMode) {}
 
   void onEnter() override;
   void loop() override;
@@ -47,7 +41,6 @@ class SdFirmwareUpdateActivity : public Activity {
  private:
   State state = State::PICKING;
   bool recoveryMode = false;
-  std::string presetPath;
 
   std::string firmwarePath;
   size_t firmwareSize = 0;

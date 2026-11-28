@@ -7,7 +7,6 @@
 #include "HttpDownloader.h"
 #include "GithubCaCerts.h"
 #include "HttpUrlParts.h"
-#include "OtaTestFault.h"
 #include <mbedtls/sha256.h>
 #include <Logging.h>
 #include <Memory.h>
@@ -359,8 +358,6 @@ OtaUpdater::OtaUpdaterError OtaUpdater::installUpdate(ProgressCallback onProgres
     LOG_ERR("OTA", "esp_ota_begin failed: %s", esp_err_to_name(esp_err));
     return INTERNAL_UPDATE_ERROR;
   }
-  OTA_TEST_FAULT_BEGIN();
-  OTA_TEST_FAULT_STAGE(P1);
 
   processedSize = 0;
   int lastReportedPct = -1;
@@ -432,8 +429,6 @@ OtaUpdater::OtaUpdaterError OtaUpdater::installUpdate(ProgressCallback onProgres
       return false;  // abort the transfer
     }
     processedSize += len;
-    if (totalSize > 0)
-      OTA_TEST_FAULT_PROGRESS(static_cast<int>(static_cast<uint64_t>(processedSize) * 100 / totalSize));
     // Fire the callback only on whole-percent change. Per-chunk updates wake the
     // render task, whose framebuffer work contends with TLS on the internal arena,
     // and e-ink can't repaint faster than a percent tick anyway.
@@ -489,21 +484,18 @@ OtaUpdater::OtaUpdaterError OtaUpdater::installUpdate(ProgressCallback onProgres
             static_cast<unsigned>(processedSize));
   }
 
-  OTA_TEST_FAULT_STAGE(P3);
   esp_err = esp_ota_end(otaHandle);  // verifies the written image
   if (esp_err != ESP_OK) {
     LOG_ERR("OTA", "esp_ota_end failed: %s", esp_err_to_name(esp_err));
     return INTERNAL_UPDATE_ERROR;
   }
 
-  OTA_TEST_FAULT_STAGE(P4);
   esp_err = esp_ota_set_boot_partition(updatePartition);
   if (esp_err != ESP_OK) {
     LOG_ERR("OTA", "esp_ota_set_boot_partition failed: %s", esp_err_to_name(esp_err));
     return INTERNAL_UPDATE_ERROR;
   }
 
-  OTA_TEST_FAULT_STAGE(P5);
   LOG_INF("OTA", "Update completed");
   return OK;
 }

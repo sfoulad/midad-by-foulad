@@ -9,12 +9,10 @@
 #include <HalStorage.h>
 #include <InputManager.h>
 #include <Logging.h>
-#include <esp_ota_ops.h>
 
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include <string>
 #include <utility>
 
 #include "CrossPointSettings.h"
@@ -26,10 +24,7 @@
 #include "activities/apps/StopwatchActivity.h"
 #include "activities/apps/TasbihActivity.h"
 #include "activities/games/GamesMenuActivity.h"
-#include "activities/settings/OtaUpdateActivity.h"
-#include "activities/settings/SdFirmwareUpdateActivity.h"
 #include "activities/stats/StatsActivity.h"
-#include "network/OtaTestFault.h"
 
 extern GfxRenderer renderer;
 extern ActivityManager activityManager;
@@ -208,18 +203,16 @@ bool handlePress(const char* args) {
 
 void printState() {
   const uint64_t mac = ESP.getEfuseMac();
-  const esp_partition_t* running = esp_ota_get_running_partition();
   logSerial.printf(
       "STATE: activity=%s heap=%u maxAlloc=%u minHeap=%u w=%u h=%u sw=%d sh=%d touch=%d uptime=%lu "
-      "mac=%02x:%02x:%02x:%02x:%02x:%02x ver=%s slot=%s\n",
+      "mac=%02x:%02x:%02x:%02x:%02x:%02x\n",
       activityManager.currentActivityName(), static_cast<unsigned>(ESP.getFreeHeap()),
       static_cast<unsigned>(ESP.getMaxAllocHeap()), static_cast<unsigned>(ESP.getMinFreeHeap()),
       static_cast<unsigned>(display.getDisplayWidth()), static_cast<unsigned>(display.getDisplayHeight()),
       renderer.getScreenWidth(), renderer.getScreenHeight(), mappedInputManager.hasTouch() ? 1 : 0, millis(),
       static_cast<unsigned>(mac & 0xFF), static_cast<unsigned>((mac >> 8) & 0xFF),
       static_cast<unsigned>((mac >> 16) & 0xFF), static_cast<unsigned>((mac >> 24) & 0xFF),
-      static_cast<unsigned>((mac >> 32) & 0xFF), static_cast<unsigned>((mac >> 40) & 0xFF), CROSSPOINT_VERSION,
-      running ? running->label : "?");
+      static_cast<unsigned>((mac >> 32) & 0xFF), static_cast<unsigned>((mac >> 40) & 0xFF));
 }
 
 // Opens a screen that is normally pushed from Apps or Home. With no parent on
@@ -273,10 +266,6 @@ bool handleGoto(const char* screen) {
     openStandalone<GymActivity>();
   } else if (strcmp(screen, "Stats") == 0) {
     openStandalone<StatsActivity>();
-  } else if (strcmp(screen, "FileTransfer") == 0) {
-    activityManager.goToFileTransfer();
-  } else if (strcmp(screen, "Update") == 0) {
-    openStandalone<OtaUpdateActivity>();
   } else {
     logSerial.printf("GOTO: unknown screen %s\n", screen);
     return true;
@@ -292,23 +281,6 @@ bool handleOpen(const char* path) {
   }
   activityManager.goToReader(path);
   logSerial.printf("OPEN: %s\n", path);
-  return true;
-}
-
-// The SD install flow with the picker skipped: validation, confirmation (PRESS
-// CONFIRM) and flashing are the real code paths.
-bool handleFirmwareSd(const char* path) {
-  if (path[0] != '/' || !Storage.exists(path)) {
-    logSerial.printf("FWSD: not found %s\n", path);
-    return true;
-  }
-  openStandalone<SdFirmwareUpdateActivity>(false, std::string(path));
-  logSerial.printf("FWSD: %s\n", path);
-  return true;
-}
-
-bool handleOtaFault(const char* spec) {
-  logSerial.printf("OTAFAULT: %s %s\n", ota_test_fault::arm(spec) ? "armed" : "bad spec", spec);
   return true;
 }
 
@@ -343,8 +315,6 @@ bool handleCommand(const char* cmd) {
   if (strncmp(cmd, "TAP ", 4) == 0) return handleTouch(cmd + 4, false);
   if (strncmp(cmd, "SWIPE ", 6) == 0) return handleTouch(cmd + 6, true);
   if (strncmp(cmd, "ORIENT ", 7) == 0) return handleOrient(cmd + 7);
-  if (strncmp(cmd, "FWSD ", 5) == 0) return handleFirmwareSd(cmd + 5);
-  if (strncmp(cmd, "OTAFAULT ", 9) == 0) return handleOtaFault(cmd + 9);
   return false;
 }
 
