@@ -20,6 +20,12 @@ void SdFirmwareUpdateActivity::onEnter() {
   // Build-identity marker — confirms which firmware build owns the SD update flow.
   LOG_INF("FW", "SdFirmwareUpdateActivity build=%s %s recovery=%d", __DATE__, __TIME__, recoveryMode ? 1 : 0);
   state = State::PICKING;
+  if (!presetPath.empty()) {
+    const ActivityResult preset{FilePathResult{presetPath}};
+    presetPath.clear();
+    onPickerResult(preset);
+    return;
+  }
   launchPicker();
 }
 
