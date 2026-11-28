@@ -242,6 +242,7 @@ void ActivityManager::loop() {
 
     } else if (pendingActivity) {
       // Current activity has requested a new activity to be launched
+      const unsigned long switchStartMs = millis();
       RenderLock lock;
 
       if (pendingAction == PendingAction::Replace || pendingAction == PendingAction::ReplaceForSleep) {
@@ -266,8 +267,12 @@ void ActivityManager::loop() {
 
       lock.unlock();  // onEnter may acquire its own lock
 
+      const unsigned long exitDoneMs = millis();
       prepareForActivityEnter();
+      const unsigned long prepDoneMs = millis();
       currentActivity->onEnter();
+      LOG_INF("ACT", "switch: exit %lums, prep %lums, enter %lums", exitDoneMs - switchStartMs, prepDoneMs - exitDoneMs,
+              millis() - prepDoneMs);
 
       // onEnter may request another pending action, we will handle it in the next loop iteration
       continue;

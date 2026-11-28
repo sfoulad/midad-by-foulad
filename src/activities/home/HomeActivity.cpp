@@ -357,6 +357,7 @@ void HomeActivity::onEnter() {
   lockNextBackRelease = mappedInput.isPressed(MappedInputManager::Button::Back);
 
   lastIdleWhitenMs = millis();
+  enterMs = lastIdleWhitenMs;
   coverBufferDenied = false;
 #if defined(X3_HEAP_TRACE) && X3_HEAP_TRACE
   traceSnapshotAttempts = 0;
@@ -817,10 +818,12 @@ void HomeActivity::render(RenderLock&&) {
                                                                    : HalDisplay::FAST_REFRESH);
   }
 
-  if (!firstRenderDone) {
-    firstRenderDone = true;
-    requestUpdate();
-  } else if (!recentsLoaded && !recentsLoading) {
+  if (!firstRenderDone) LOG_INF("HOME", "first frame drawn %lums after enter", millis() - enterMs);
+  // The first frame already draws every cached thumb, and loadRecentCovers()
+  // requests its own redraw when it generates one, so it runs straight after the
+  // first frame instead of behind a second, identical refresh (~0.6s on the X3).
+  firstRenderDone = true;
+  if (!recentsLoaded && !recentsLoading) {
     recentsLoading = true;
     const int themeThumbHeight = GUI.homeCoverThumbHeight(renderer);
     loadRecentCovers(themeThumbHeight > 0 ? themeThumbHeight : metrics.homeCoverHeight);

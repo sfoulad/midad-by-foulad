@@ -20,6 +20,7 @@ class HomeActivity final : public Activity {
   bool firstRenderDone = false;
   // Last periodic anti-drift redraw; see the idle-whitening block in loop().
   unsigned long lastIdleWhitenMs = 0;
+  unsigned long enterMs = 0;  // onEnter time, for the first-frame latency log
   // Set by loop()'s idle timer; makes the next render full-drive the panel
   // (HALF refresh) to clear accumulated e-ink fade instead of a FAST pass
   // that skips unchanged pixels. Cleared in render().
