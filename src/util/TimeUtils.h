@@ -5,7 +5,7 @@
 // Local-date helpers for reading statistics. All date math uses a flat
 // "local days since 1970-01-01" day ordinal (0 = clock never valid), converted
 // to/from civil dates with Howard Hinnant's civil-calendar algorithms -- no tm
-// structs or timezone database. "Local" means UTC + SETTINGS.clockUtcOffsetQ,
+// structs or timezone database. "Local" means UTC + the active timezone offset,
 // the same offset the clock display uses.
 namespace TimeUtils {
 
@@ -13,7 +13,7 @@ namespace TimeUtils {
 bool isClockValid();
 bool isClockValid(uint32_t epochSeconds);
 
-// UTC->local offset in seconds from SETTINGS.clockUtcOffsetQ (48 = UTC+0).
+// UTC->local offset in seconds under the active timezone rule (DST included).
 int32_t localOffsetSeconds();
 
 // Local day ordinal for a UTC epoch timestamp; 0 when the input is invalid.

@@ -2,20 +2,81 @@
 
 #include <GfxRenderer.h>
 #include <Logging.h>
+#include <Memory.h>
 #include <Serialization.h>
+#include <Utf8.h>
 
-#include <new>
+#include <algorithm>
 
 namespace {
 
 template <typename Predicate>
-void renderFilteredPageElements(const std::vector<std::shared_ptr<PageElement>>& elements, GfxRenderer& renderer,
+void renderFilteredPageElements(const std::vector<std::unique_ptr<PageElement>>& elements, GfxRenderer& renderer,
                                 const int fontId, const int xOffset, const int yOffset, Predicate&& predicate) {
   for (const auto& element : elements) {
     if (predicate(*element)) {
       element->render(renderer, fontId, xOffset, yOffset);
     }
   }
+}
+
+bool isBorderBox(const PageElement& element) { return element.getTag() == TAG_PageBorderBox; }
+
+void renderBoxBackgrounds(const std::vector<std::unique_ptr<PageElement>>& elements, GfxRenderer& renderer,
+                          const int xOffset, const int yOffset) {
+  for (const auto& element : elements) {
+    if (isBorderBox(*element)) {
+      static_cast<const PageBorderBox&>(*element).renderBackground(renderer, xOffset, yOffset);
+    }
+  }
+}
+
+// Draws one border edge as a strip along a box side.
+void drawBorderEdge(const GfxRenderer& renderer, const int x, const int y, const int length, const CssBorderSide& side,
+                    const bool horizontal) {
+  const int thickness = side.width;
+  // Clipped to the screen: a box laid out flush with the viewport edge can round
+  // one pixel past it, and an unclipped strip then writes outside the panel.
+  const int screenW = renderer.getScreenWidth();
+  const int screenH = renderer.getScreenHeight();
+  const auto strip = [&](const int offset, const int along, const int span, const int depth) {
+    int rx = horizontal ? x + along : x + offset;
+    int ry = horizontal ? y + offset : y + along;
+    int rw = horizontal ? span : depth;
+    int rh = horizontal ? depth : span;
+    if (rx < 0) {
+      rw += rx;
+      rx = 0;
+    }
+    if (ry < 0) {
+      rh += ry;
+      ry = 0;
+    }
+    rw = std::min(rw, screenW - rx);
+    rh = std::min(rh, screenH - ry);
+    if (rw > 0 && rh > 0) renderer.fillRect(rx, ry, rw, rh, true);
+  };
+  switch (side.style) {
+    case CssBorderStyle::Double:
+      if (thickness >= 3) {
+        const int line = std::max(1, thickness / 3);
+        strip(0, 0, length, line);
+        strip(thickness - line, 0, length, line);
+        return;
+      }
+      break;
+    case CssBorderStyle::Dotted:
+    case CssBorderStyle::Dashed: {
+      const int dash = side.style == CssBorderStyle::Dotted ? thickness : std::max(3, thickness * 3);
+      const int gap = side.style == CssBorderStyle::Dotted ? std::max(2, thickness) : std::max(2, thickness * 2);
+      for (int along = 0; along < length; along += dash + gap)
+        strip(0, along, std::min(dash, length - along), thickness);
+      return;
+    }
+    default:
+      break;
+  }
+  strip(0, 0, length, thickness);
 }
 
 }  // namespace
@@ -44,12 +105,12 @@ std::unique_ptr<PageLine> PageLine::deserialize(HalFile& file) {
     return nullptr;
   }
 
-  auto* line = new (std::nothrow) PageLine(std::move(tb), xPos, yPos);
+  auto line = makeUniqueNoThrow<PageLine>(std::move(tb), xPos, yPos);
   if (!line) {
     LOG_ERR("PGE", "Deserialization failed: could not allocate PageLine");
     return nullptr;
   }
-  return std::unique_ptr<PageLine>(line);
+  return line;
 }
 
 void PageImage::render(GfxRenderer& renderer, const int fontId, const int xOffset, const int yOffset) {
@@ -80,13 +141,12 @@ std::unique_ptr<PageImage> PageImage::deserialize(HalFile& file) {
     LOG_ERR("PGE", "Deserialization failed: null ImageBlock");
     return nullptr;
   }
-
-  auto* image = new (std::nothrow) PageImage(std::move(ib), xPos, yPos);
+  auto image = makeUniqueNoThrow<PageImage>(std::move(ib), xPos, yPos);
   if (!image) {
     LOG_ERR("PGE", "Deserialization failed: could not allocate PageImage");
     return nullptr;
   }
-  return std::unique_ptr<PageImage>(image);
+  return image;
 }
 
 void PageHorizontalRule::render(GfxRenderer& renderer, const int fontId, const int xOffset, const int yOffset) {
@@ -95,7 +155,11 @@ void PageHorizontalRule::render(GfxRenderer& renderer, const int fontId, const i
     return;
   }
 
-  renderer.drawLine(xPos + xOffset, yPos + yOffset, xPos + xOffset + width - 1, yPos + yOffset, thickness, true);
+  // Clipped to the screen: a full-width rule's thick line otherwise reaches one
+  // pixel past the edge (seen in landscape CCW on the Quran's surah headers).
+  const int x0 = std::max(0, xPos + xOffset);
+  const int x1 = std::min(xPos + xOffset + width - 1, renderer.getScreenWidth() - 1);
+  if (x1 >= x0) renderer.drawLine(x0, yPos + yOffset, x1, yPos + yOffset, thickness, true);
 }
 
 bool PageHorizontalRule::serialize(HalFile& file) {
@@ -122,16 +186,132 @@ std::unique_ptr<PageHorizontalRule> PageHorizontalRule::deserialize(HalFile& fil
     return nullptr;
   }
 
-  auto* rule = new (std::nothrow) PageHorizontalRule(width, thickness, xPos, yPos);
+  auto rule = makeUniqueNoThrow<PageHorizontalRule>(width, thickness, xPos, yPos);
   if (!rule) {
     LOG_ERR("PGE", "Deserialization failed: could not allocate PageHorizontalRule");
     return nullptr;
   }
-  return std::unique_ptr<PageHorizontalRule>(rule);
+  return rule;
 }
 
+PageDropCap::PageDropCap(const int32_t fontId, const uint16_t scale256, const EpdFontFamily::Style style,
+                         const char* utf8, const int16_t xPos, const int16_t yPos)
+    : PageElement(xPos, yPos), fontId(fontId), scale256(scale256), style(style) {
+  strncpy(text, utf8, MAX_TEXT_BYTES);
+}
+
+void PageDropCap::render(GfxRenderer& renderer, const int sectionFontId, const int xOffset, const int yOffset) {
+  // A sized variant that can no longer be loaded draws from the section font instead.
+  const int drawFontId = renderer.ensureFontLoaded(fontId) ? fontId : sectionFontId;
+  int x = xPos + xOffset;
+  const auto* cursor = reinterpret_cast<const unsigned char*>(text);
+  while (const uint32_t cp = utf8NextCodepoint(&cursor)) {
+    x += renderer.drawScaledCodepoint(drawFontId, cp, style, x, yPos + yOffset, scale256);
+  }
+}
+
+bool PageDropCap::serialize(HalFile& file) {
+  serialization::writePod(file, xPos);
+  serialization::writePod(file, yPos);
+  serialization::writePod(file, fontId);
+  serialization::writePod(file, scale256);
+  serialization::writePod(file, static_cast<uint8_t>(style));
+  const auto length = static_cast<uint8_t>(strnlen(text, MAX_TEXT_BYTES));
+  serialization::writePod(file, length);
+  return file.write(text, length) == length;
+}
+
+std::unique_ptr<PageDropCap> PageDropCap::deserialize(HalFile& file) {
+  int16_t xPos = 0;
+  int16_t yPos = 0;
+  int32_t fontId = 0;
+  uint16_t scale256 = 0;
+  uint8_t style = 0;
+  uint8_t length = 0;
+  serialization::readPod(file, xPos);
+  serialization::readPod(file, yPos);
+  serialization::readPod(file, fontId);
+  serialization::readPod(file, scale256);
+  serialization::readPod(file, style);
+  serialization::readPod(file, length);
+  char text[MAX_TEXT_BYTES + 1] = {};
+  if (length == 0 || length > MAX_TEXT_BYTES || scale256 == 0 || file.read(text, length) != length) {
+    LOG_ERR("PGE", "Deserialization failed: invalid drop cap");
+    return nullptr;
+  }
+  auto dropCap =
+      makeUniqueNoThrow<PageDropCap>(fontId, scale256, static_cast<EpdFontFamily::Style>(style), text, xPos, yPos);
+  if (!dropCap) LOG_ERR("PGE", "Deserialization failed: could not allocate PageDropCap");
+  return dropCap;
+}
+
+void PageBorderBox::renderBackground(GfxRenderer& renderer, const int xOffset, const int yOffset) const {
+  if (shaded) renderer.fillRectDither(xPos + xOffset, yPos + yOffset, width, height, Color::LightGray);
+}
+
+void PageBorderBox::render(GfxRenderer& renderer, const int, const int xOffset, const int yOffset) {
+  const int x = xPos + xOffset;
+  const int y = yPos + yOffset;
+  const CssBorderSide& top = sides[0];
+  const CssBorderSide& right = sides[1];
+  const CssBorderSide& bottom = sides[2];
+  const CssBorderSide& left = sides[3];
+  if (top.visible()) drawBorderEdge(renderer, x, y, width, top, true);
+  if (bottom.visible()) drawBorderEdge(renderer, x, y + height - bottom.width, width, bottom, true);
+  if (left.visible()) drawBorderEdge(renderer, x, y, height, left, false);
+  if (right.visible()) drawBorderEdge(renderer, x + width - right.width, y, height, right, false);
+}
+
+bool PageBorderBox::serialize(HalFile& file) {
+  serialization::writePod(file, xPos);
+  serialization::writePod(file, yPos);
+  serialization::writePod(file, width);
+  serialization::writePod(file, height);
+  for (const CssBorderSide& side : sides) {
+    serialization::writePod(file, side.width);
+    serialization::writePod(file, static_cast<uint8_t>(side.style));
+  }
+  serialization::writePod(file, shaded);
+  return true;
+}
+
+std::unique_ptr<PageBorderBox> PageBorderBox::deserialize(HalFile& file) {
+  int16_t xPos = 0;
+  int16_t yPos = 0;
+  uint16_t width = 0;
+  uint16_t height = 0;
+  CssBorderSide sides[4];
+  bool shaded = false;
+  serialization::readPod(file, xPos);
+  serialization::readPod(file, yPos);
+  serialization::readPod(file, width);
+  serialization::readPod(file, height);
+  for (CssBorderSide& side : sides) {
+    uint8_t style = 0;
+    serialization::readPod(file, side.width);
+    serialization::readPod(file, style);
+    if (style > static_cast<uint8_t>(CssBorderStyle::Dashed)) {
+      LOG_ERR("PGE", "Deserialization failed: invalid border style %u", style);
+      return nullptr;
+    }
+    side.style = static_cast<CssBorderStyle>(style);
+  }
+  serialization::readPod(file, shaded);
+  if (width == 0 || height == 0) {
+    LOG_ERR("PGE", "Deserialization failed: empty border box");
+    return nullptr;
+  }
+  auto box = makeUniqueNoThrow<PageBorderBox>(width, height, sides, shaded, xPos, yPos);
+  if (!box) LOG_ERR("PGE", "Deserialization failed: could not allocate PageBorderBox");
+  return box;
+}
+
+// Backgrounds precede every border, including borders inside shaded containers.
 void Page::render(GfxRenderer& renderer, const int fontId, const int xOffset, const int yOffset) const {
-  renderFilteredPageElements(elements, renderer, fontId, xOffset, yOffset, [](const PageElement&) { return true; });
+  renderBoxBackgrounds(elements, renderer, xOffset, yOffset);
+  renderFilteredPageElements(elements, renderer, fontId, xOffset, yOffset, isBorderBox);
+  renderFilteredPageElements(elements, renderer, fontId, xOffset, yOffset,
+                             [](const PageElement& element) { return !isBorderBox(element); });
 }
 
 void Page::renderImages(GfxRenderer& renderer, const int fontId, const int xOffset, const int yOffset) const {
@@ -141,7 +321,10 @@ void Page::renderImages(GfxRenderer& renderer, const int fontId, const int xOffs
 
 void Page::renderWithImagePlaceholders(GfxRenderer& renderer, const int fontId, const int xOffset,
                                        const int yOffset) const {
+  renderBoxBackgrounds(elements, renderer, xOffset, yOffset);
+  renderFilteredPageElements(elements, renderer, fontId, xOffset, yOffset, isBorderBox);
   for (const auto& element : elements) {
+    if (isBorderBox(*element)) continue;
     if (element->getTag() == TAG_PageImage) {
       static_cast<const PageImage&>(*element).renderPlaceholder(renderer, xOffset, yOffset);
     } else {
@@ -175,11 +358,29 @@ bool Page::serialize(HalFile& file) const {
     }
   }
 
+  const uint16_t linkCount = std::min<uint16_t>(links.size(), MAX_LINKS_PER_PAGE);
+  serialization::writePod(file, linkCount);
+  for (uint16_t i = 0; i < linkCount; i++) {
+    const auto& link = links[i];
+    if (file.write(link.href, sizeof(link.href)) != sizeof(link.href)) {
+      LOG_ERR("PGE", "Failed to write link %u", i);
+      return false;
+    }
+    serialization::writePod(file, link.x);
+    serialization::writePod(file, link.y);
+    serialization::writePod(file, link.width);
+    serialization::writePod(file, link.height);
+  }
+
   return true;
 }
 
 std::unique_ptr<Page> Page::deserialize(HalFile& file) {
-  auto page = std::unique_ptr<Page>(new Page());
+  auto page = makeUniqueNoThrow<Page>();
+  if (!page) {
+    LOG_ERR("PGE", "Deserialization failed: could not allocate Page");
+    return nullptr;
+  }
 
   uint16_t count;
   serialization::readPod(file, count);
@@ -187,7 +388,7 @@ std::unique_ptr<Page> Page::deserialize(HalFile& file) {
   // Reserve up front so a page load costs one allocation for the element vector
   // instead of a grow-copy-free cycle every doubling. `count` is untrusted (it
   // comes straight off the SD cache), so clamp it: a real page holds a few dozen
-  // elements, while a corrupt header could ask for 65535 * sizeof(shared_ptr) and
+  // elements, while a corrupt header could ask for 65535 * sizeof(unique_ptr) and
   // abort() on the failed allocation (vector's operator new is throwing, and this
   // firmware builds with -fno-exceptions). Under-reserving is harmless -- the
   // push_back path below still grows normally.
@@ -216,6 +417,18 @@ std::unique_ptr<Page> Page::deserialize(HalFile& file) {
         return nullptr;
       }
       page->elements.push_back(std::move(rule));
+    } else if (tag == TAG_PageDropCap) {
+      auto dropCap = PageDropCap::deserialize(file);
+      if (!dropCap) {
+        return nullptr;
+      }
+      page->elements.push_back(std::move(dropCap));
+    } else if (tag == TAG_PageBorderBox) {
+      auto box = PageBorderBox::deserialize(file);
+      if (!box) {
+        return nullptr;
+      }
+      page->elements.push_back(std::move(box));
     } else {
       LOG_ERR("PGE", "Deserialization failed: Unknown tag %u", tag);
       return nullptr;
@@ -239,6 +452,30 @@ std::unique_ptr<Page> Page::deserialize(HalFile& file) {
     }
     entry.number[sizeof(entry.number) - 1] = '\0';
     entry.href[sizeof(entry.href) - 1] = '\0';
+  }
+
+  uint16_t linkCount;
+  serialization::readPod(file, linkCount);
+  if (linkCount > MAX_LINKS_PER_PAGE) {
+    LOG_ERR("PGE", "Invalid link count %u", linkCount);
+    return nullptr;
+  }
+  page->links.resize(linkCount);
+  for (uint16_t i = 0; i < linkCount; i++) {
+    auto& link = page->links[i];
+    if (file.read(link.href, sizeof(link.href)) != sizeof(link.href)) {
+      LOG_ERR("PGE", "Failed to read link %u", i);
+      return nullptr;
+    }
+    link.href[sizeof(link.href) - 1] = '\0';
+    serialization::readPod(file, link.x);
+    serialization::readPod(file, link.y);
+    serialization::readPod(file, link.width);
+    serialization::readPod(file, link.height);
+    if (link.href[0] == '\0' || link.width <= 0 || link.height <= 0) {
+      LOG_ERR("PGE", "Invalid link geometry %u", i);
+      return nullptr;
+    }
   }
 
   return page;

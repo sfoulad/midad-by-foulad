@@ -2,23 +2,36 @@
 #include <cstdint>
 #include <optional>
 #include <string>
+#include <utility>
+#include <vector>
 
 /**
  * Optional document metadata sent alongside progress sync requests.
- * Mirrors the metadata object added in KOReader PR #15306.
- * The official sync server ignores this field; custom servers may use it.
+ * Mirrors the metadata object added in KOReader PR #15306 and adds bounded
+ * bibliographic fields for compatible custom servers.
  */
 struct KOReaderMetadata {
   std::string filename;  // e.g. "my_book.epub"
   std::string title;     // Document title from EPUB metadata
   std::string authors;   // Author(s) from EPUB metadata
+  // Raw JSON of the book's plugin sidecar ("<book>.meta.json"): e.g. a
+  // service book id a plugin recorded at download time, so a custom sync
+  // server can route progress to that service. Its flat fields are sent
+  // verbatim (JSON types kept) inside the metadata object; the firmware
+  // assigns no meaning to the keys.
+  std::string extraJson;
+  std::string isbn;    // ISBN from package metadata when available
+  std::string asin;    // Amazon ASIN from package metadata when available
+  std::string series;  // Series/collection title when available
+  std::optional<float> seriesIndex;
 };
 
 /**
  * Rich CrossPoint position sent alongside progress uploads. Maps 1:1 onto the
  * crosspoint-sync extended `position` object (see crosspoint-sync docs/API.md).
- * It is only transmitted to sync.crosspointreader.com. These fields remain
- * layout-dependent compatibility hints; the standard XPath is the content anchor.
+ * It is transmitted only when the selected server type supports rich progress.
+ * These fields remain layout-dependent compatibility hints; the standard XPath
+ * is the content anchor.
  */
 struct KOReaderRichPosition {
   uint32_t pctQ = 0;                       // Percentage quantized 0..1,000,000 (metadata/fallback)
@@ -40,7 +53,7 @@ struct KOReaderProgress {
   std::string deviceId;                          // Device ID
   int64_t timestamp;                             // Unix timestamp of last update
   std::optional<KOReaderMetadata> metadata;      // Optional document metadata
-  std::optional<KOReaderRichPosition> position;  // Optional rich position (crosspoint-sync servers only)
+  std::optional<KOReaderRichPosition> position;  // Optional rich position
 };
 
 /**
@@ -68,7 +81,12 @@ class KOReaderSyncClient {
     JSON_ERROR,
     NOT_FOUND,
     LOW_MEMORY,
-    USER_EXISTS
+    USER_EXISTS,
+    // Configured server is a Midad origin, which does not implement this
+    // protocol (see KOReaderCredentialStore::targetsMidadOrigin). Distinct from
+    // NETWORK_ERROR so the UI can say "unavailable" instead of implying a
+    // transient failure, and so nothing retries it.
+    MIDAD_ORIGIN_UNSUPPORTED
   };
 
   /**
@@ -107,4 +125,16 @@ class KOReaderSyncClient {
 
   /** HTTP status code from the last request (for diagnostics). */
   static int lastHttpCode;
+
+  /**
+   * Per-device identity sent with every progress upload.
+   *
+   * These were compile-time constants ("crosspoint-reader" / "CrossPoint"),
+   * identical on every device ever built. A sync server keying anything on
+   * device_id therefore saw one device per account no matter how many were
+   * paired, and KOReader's "synced from ..." could only ever name the model.
+   * Set once at boot from the real serial; the defaults remain the old constants
+   * so an unset build behaves as before rather than sending an empty id.
+   */
+  static void setDeviceIdentity(const std::string& deviceId, const std::string& deviceName);
 };

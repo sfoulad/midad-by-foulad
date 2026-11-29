@@ -2,6 +2,7 @@
 
 #include <Arduino.h>
 #include <HalStorage.h>
+#include <I18n.h>
 #include <Logging.h>
 #include <Serialization.h>
 
@@ -32,16 +33,20 @@ constexpr uint16_t MAX_FILE_DAYS = 4096;
 }  // namespace
 
 void formatReadingDuration(const uint32_t seconds, char* buf, const size_t len) {
+  // Unit suffixes come from the translation, so Arabic and Persian read in their
+  // own units; the numbers stay Western digits like the rest of the UI.
+  const char* m = tr(STR_DURATION_MINUTE_SHORT);
   if (seconds < 60) {
-    snprintf(buf, len, "<1m");
+    snprintf(buf, len, "<1%s", m);
     return;
   }
   const uint32_t hours = seconds / 3600;
   const uint32_t minutes = (seconds % 3600) / 60;
   if (hours == 0) {
-    snprintf(buf, len, "%lum", static_cast<unsigned long>(minutes));
+    snprintf(buf, len, "%lu%s", static_cast<unsigned long>(minutes), m);
   } else {
-    snprintf(buf, len, "%luh %lum", static_cast<unsigned long>(hours), static_cast<unsigned long>(minutes));
+    const char* h = tr(STR_DURATION_HOUR_SHORT);
+    snprintf(buf, len, "%lu%s %lu%s", static_cast<unsigned long>(hours), h, static_cast<unsigned long>(minutes), m);
   }
 }
 
@@ -301,7 +306,11 @@ void ReadingStatsStore::endSession(const uint32_t estimatedTimeLeftSeconds, cons
     return;
   }
   auto& book = books[0];
-  if (session.accumulatedMs >= static_cast<uint64_t>(MIN_SESSION_SECONDS) * 1000ULL) {
+  // Any session with time on it counts. There used to be a 60-second floor, which
+  // meant a genuine short read registered as nothing at all -- bad for a streak
+  // feature, where the daily goal starts at 15 minutes and a 50-second pickup
+  // should contribute 50 seconds rather than zero.
+  if (session.accumulatedMs > 0) {
     book.sessions++;
     book.lastSessionMs = static_cast<uint32_t>(std::min<uint64_t>(session.accumulatedMs, UINT32_MAX));
     dirty = true;

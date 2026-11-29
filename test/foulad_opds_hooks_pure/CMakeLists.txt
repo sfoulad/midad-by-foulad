@@ -5,6 +5,7 @@ add_executable(FouladOpdsHooksPureTest
 
 target_include_directories(FouladOpdsHooksPureTest PRIVATE
   ${REPO_ROOT}/src
+  ${REPO_ROOT}/freeink-sdk/libs/network/Opds/include
 )
 
 target_link_libraries(FouladOpdsHooksPureTest PRIVATE

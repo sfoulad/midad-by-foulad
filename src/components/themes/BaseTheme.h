@@ -6,8 +6,17 @@
 #include <string>
 #include <vector>
 
+class Bitmap;
 class GfxRenderer;
 struct RecentBook;
+namespace freeink {
+namespace ui {
+struct HeaderProps;
+struct Rect;
+struct BitmapRef;
+struct ListItem;
+}  // namespace ui
+}  // namespace freeink
 
 struct Rect {
   int x;
@@ -55,15 +64,17 @@ struct ThemeMetrics {
   int headerUnderlineSize;  // bottom rule thickness (Lyra), 0 = none
   int headerTitleAlign;     // 0 = left, 1 = center, 2 = right (fui::TextAlign order)
   int headerBatterySide;    // 0 = right edge, 1 = left edge
-  // Battery in its own corner strip (batteryBarHeight tall) with the title on
-  // the lower sub-band spanning the full width (Lyra), vs sharing the title
-  // line with a width reserve (Classic, RoundedRaff).
-  bool headerBatteryDetached;
+  // Header clock opt-out for themes whose title layout can't spare the left
+  // reserve (RoundedRaff); the user setting still governs the themes that can.
+  bool headerShowsClock = true;
+  // Clock slot: centered on the band, or on the left after the back arrow.
+  bool headerClockCentered = true;
   int menuRowHeight;
   int menuSpacing;
 
   int tabSpacing;
   int tabBarHeight;
+  int coverGridTabBarHeight = 72;
   // Selected-tab pill fills its equal-width slot (legacy RoundedRaff tabs)
   // instead of shrinking to hug the label (legacy Lyra tabs).
   bool tabPillFullSlot = false;
@@ -134,6 +145,13 @@ struct ThemeMetrics {
   int textFieldNormalThickness;
   int textFieldCursorThickness;
   int textFieldLineEndOffset;
+
+  // Corner radii for the fui control surfaces upstream added: buttons/rows, a
+  // sheet's free-edge corners, and the capsule slider (255 = full stadium).
+  // 0 keeps Midad's existing square-cornered look; a theme may override.
+  int controlRadius;
+  int sheetRadius;
+  int capsuleRadius;
 };
 
 enum UIIcon {
@@ -147,9 +165,14 @@ enum UIIcon {
   Settings,
   Transfer,
   Library,
+  Plugins,
   Wifi,
   Hotspot,
   Bookmark,
+  Usb,
+  Blocks,
+  // Midad-only, appended after upstream's last value so the shared prefix
+  // keeps upstream's ordering. UIIcon is never persisted.
   Stats,
   Apps
 };
@@ -164,7 +187,7 @@ constexpr ThemeMetrics values = {.batteryWidth = 15,
                                  .batteryHeight = 12,
                                  .topPadding = 5,
                                  .batteryBarHeight = 20,
-                                 .headerHeight = 45,
+                                 .headerHeight = 84,
                                  .verticalSpacing = 10,
                                  .previewPadding = 12,
                                  .previewHeightPercent = 30,
@@ -183,7 +206,8 @@ constexpr ThemeMetrics values = {.batteryWidth = 15,
                                  .headerUnderlineSize = 0,
                                  .headerTitleAlign = 1,  // centered
                                  .headerBatterySide = 0,
-                                 .headerBatteryDetached = false,
+                                 // Corner clock: a centered clock would collide with the centered title.
+                                 .headerClockCentered = false,
                                  .menuRowHeight = 45,
                                  .menuSpacing = 8,
                                  .tabSpacing = 10,
@@ -247,7 +271,10 @@ constexpr ThemeMetrics values = {.batteryWidth = 15,
                                  .textFieldHorizontalPadding = 6,
                                  .textFieldNormalThickness = 1,
                                  .textFieldCursorThickness = 3,
-                                 .textFieldLineEndOffset = 0};
+                                 .textFieldLineEndOffset = 0,
+                                 .controlRadius = 0,
+                                 .sheetRadius = 0,
+                                 .capsuleRadius = 0};
 }
 
 class BaseTheme {
@@ -255,8 +282,13 @@ class BaseTheme {
   virtual ~BaseTheme() = default;
 
   // Component drawing methods
-  void drawProgressBar(const GfxRenderer& renderer, Rect rect, size_t current, size_t total,
-                       bool showPercentage = true) const;
+  static void setCheckboxRow(freeink::ui::ListItem& item, bool checked);
+  static void drawCoverPlaceholder(const GfxRenderer& renderer, Rect rect);
+  // Draws a pre-dithered cover thumb 1:1, centered and clipped to fill the
+  // slot. Rescaling a dithered bitmap aliases badly, so overflow is cropped.
+  static bool drawCoverThumbFill(const GfxRenderer& renderer, const Bitmap& bitmap, Rect slot, int xOffset = 0);
+  static void drawProgressBar(const GfxRenderer& renderer, Rect rect, size_t current, size_t total,
+                              bool showPercentage = true);
   void drawBatteryLeft(const GfxRenderer& renderer, Rect rect,
                        bool showPercentage = true) const;  // Left aligned (reader mode)
   void drawBatteryRight(const GfxRenderer& renderer, Rect rect,
@@ -266,8 +298,8 @@ class BaseTheme {
                                const char* btn4) const;
   // Shared by every theme's drawButtonHints(): centres a hint label in its box,
   // wrapping to two lines rather than overflowing when it's too wide to fit.
-  static void drawHintLabel(GfxRenderer& renderer, int fontId, const char* label, int x, int boxWidth, int boxTop,
-                            int boxHeight, int singleLineYOffset);
+  static void drawHintLabel(const GfxRenderer& renderer, int fontId, const char* label, int x, int boxWidth, int boxTop,
+                            int boxHeight);
   virtual void drawSideButtonHints(const GfxRenderer& renderer, const char* topBtn, const char* bottomBtn) const;
   // Menu row height as DRAWN by drawButtonMenu. HomeActivity builds its touch
   // grid from this, so hit bands always match the visuals (RoundedRaff derives
@@ -275,14 +307,39 @@ class BaseTheme {
   virtual int getMenuRowHeight(const GfxRenderer& renderer) const;
   virtual int getListRowStep(bool hasSubtitle) const;
   virtual int getListPageItems(int contentHeight, bool hasSubtitle) const;
+  // Index of the drawList() row under a tap at (x, y), or -1. Same paging as
+  // drawList(): the page shown is the one holding selectedIndex.
+  int listIndexAt(Rect rect, int itemCount, int selectedIndex, bool hasSubtitle, int x, int y) const;
   virtual void drawList(const GfxRenderer& renderer, Rect rect, int itemCount, int selectedIndex,
                         const std::function<std::string(int index)>& rowTitle,
                         const std::function<std::string(int index)>& rowSubtitle = nullptr,
                         const std::function<UIIcon(int index)>& rowIcon = nullptr,
                         const std::function<std::string(int index)>& rowValue = nullptr, bool highlightValue = false,
                         const std::function<bool(int index)>& rowDimmed = nullptr) const;
-  virtual void drawHeader(const GfxRenderer& renderer, Rect rect, const char* title,
-                          const char* subtitle = nullptr) const;
+  // Also draws the wall clock opposite the battery when the user enabled
+  // SETTINGS.clockShowInHeader and an RTC is present. On touch boards a
+  // tappable back button leads the band (see HeaderBackTapTarget); root
+  // screens that own their stack bottom pass backButton = false.
+  virtual void drawHeader(const GfxRenderer& renderer, Rect rect, const char* title, const char* subtitle = nullptr,
+                          bool backButton = true) const;
+  // Fill the battery/clock status chrome (settings + theme metrics) into
+  // header props, so FUI-native screens drawing their own interactive header
+  // carry the same band as drawHeader. Status text is styled with the
+  // FONT_LABEL slot (bound to the fixed small font by makeUiTarget and
+  // drawHeader). The label strings point at internal static buffers refreshed
+  // per call (headers draw on the single render task).
+  static void applyHeaderStatus(const GfxRenderer& renderer, freeink::ui::HeaderProps& props);
+  // The header band every screen draws in: the caller's full-width rect inset
+  // by the board's side insets, its top edge lowered by the board's
+  // headerOffsetY (bottom edge fixed, so content below keeps its boundary).
+  // Sets props.bleed so the band's fill and rule still span `rect`, and widens
+  // the status line's edge inset to clear rounded corners. Call after
+  // applyHeaderStatus.
+  static freeink::ui::Rect headerBand(const GfxRenderer& renderer, freeink::ui::Rect rect,
+                                      freeink::ui::HeaderProps& props);
+  // Edge inset drawHeader uses for the clock/battery status line (detached
+  // layouts hug the corner with a legacy 12px inset instead of the padding).
+  static int headerStatusInset();
   virtual void drawSubHeader(const GfxRenderer& renderer, Rect rect, const char* label,
                              const char* rightLabel = nullptr) const;
   virtual void drawTabBar(const GfxRenderer& renderer, Rect rect, const std::vector<TabInfo>& tabs,
@@ -301,21 +358,26 @@ class BaseTheme {
   // vertical rows), so each override owns its own inverse of its draw math.
   virtual bool buttonMenuIndexFromPoint(const GfxRenderer& renderer, Rect rect, int buttonCount, int x, int y,
                                         int& index) const;
+  static void drawSelectionHandle(const GfxRenderer& renderer, Rect rect, bool left);
+  static void drawSelectionActions(const GfxRenderer& renderer, Rect rect, int count = 3, int firstAction = 0);
   virtual Rect drawPopup(const GfxRenderer& renderer, const char* message) const;
   virtual void drawOptionPopup(const GfxRenderer& renderer, const char* title, const std::vector<std::string>& options,
                                int selectedIndex) const;
   virtual void fillPopupProgress(const GfxRenderer& renderer, const Rect& layout, const int progress) const;
-  void drawStatusBar(GfxRenderer& renderer, const float bookProgress, const int currentPage, const int pageCount,
-                     std::string title, const int paddingBottom = 0, const int textYOffset = 0,
-                     const bool fillMargin = true, const bool isPageBookmarked = false,
-                     const bool pageCountEstimated = false) const;
-  void drawHelpText(const GfxRenderer& renderer, Rect rect, const char* label) const;
+  static void drawStatusBar(GfxRenderer& renderer, const float bookProgress, const int currentPage, const int pageCount,
+                            std::string title, const int paddingBottom = 0, const int textYOffset = 0,
+                            const bool fillMargin = true, const bool isPageBookmarked = false,
+                            const bool pageCountEstimated = false);
+  static void drawHelpText(const GfxRenderer& renderer, Rect rect, const char* label);
   virtual void drawTextField(const GfxRenderer& renderer, Rect rect, const int textWidth, bool cursorMode = false,
                              int contentStartX = 0, int contentWidth = 0) const;
   virtual void drawKeyboardKey(const GfxRenderer& renderer, Rect rect, const char* label, const bool isSelected,
                                const char* secondaryLabel = nullptr, KeyboardKeyType keyType = KeyboardKeyType::Normal,
                                bool inactiveSelection = false) const;
   virtual bool showsFileIcons() const { return false; }
+  // Thumb generation height for home covers; 0 means use metrics.homeCoverHeight.
+  // Themes with slots wider than 0.6 aspect override this so covers still fill.
+  virtual int homeCoverThumbHeight(const GfxRenderer&) const { return 0; }
 
   // Shared constants and helpers for battery drawing (used by all themes)
   static constexpr int batteryPercentSpacing = 4;

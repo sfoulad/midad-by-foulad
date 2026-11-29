@@ -4,6 +4,7 @@
 #include <ESPmDNS.h>
 #include <FontCacheManager.h>
 #include <GfxRenderer.h>
+#include <HalGPIO.h>
 #include <I18n.h>
 #include <WiFi.h>
 
@@ -12,6 +13,7 @@
 
 #include "FouladDeviceTracking.h"
 #include "FouladEbooksConfig.h"
+#include "FouladReadingPosition.h"
 #include "MappedInputManager.h"
 #include "NetworkModeSelectionActivity.h"
 #include "OpdsServerStore.h"
@@ -20,14 +22,15 @@
 #include "activities/network/CalibreConnectActivity.h"
 #include "components/UITheme.h"
 #include "fontIds.h"
+#include "util/PluginEvents.h"
 #include "util/QrUtils.h"
 #include "util/TaskWatchdog.h"
 
 namespace {
 // AP Mode configuration
-constexpr const char* AP_SSID = "CrossPoint-Reader";
+constexpr const char* AP_SSID = "Midad-Reader";
 constexpr const char* AP_PASSWORD = nullptr;  // Open network for ease of use
-constexpr const char* AP_HOSTNAME = "crosspoint";
+constexpr const char* AP_HOSTNAME = "midad";
 constexpr uint8_t AP_CHANNEL = 1;
 constexpr uint8_t AP_MAX_CONNECTIONS = 4;
 constexpr int QR_CODE_WIDTH = 198;
@@ -65,6 +68,24 @@ int barsForRssi(int rssi, int currentBars) {
 }
 }  // namespace
 
+namespace {
+// Consumed by the next onEnter(). A plain flag rather than a constructor argument
+// because the activity is created by ActivityManager after a reboot, so there is
+// no caller left to pass anything to.
+// Must survive a reboot, not just a screen change. files.open sets this and then
+// silent-restarts into File Transfer (the restart is what gives the web server an
+// unfragmented heap), and a plain static is zeroed by that restart -- so the
+// phone-initiated flow still stopped to ask the user to pick a network, which is
+// the one thing it exists to avoid. RTC_NOINIT survives a warm boot; the magic
+// distinguishes a real request from whatever the RTC holds after a cold start.
+RTC_NOINIT_ATTR uint32_t gSkipModeSelectionMagic;
+constexpr uint32_t SKIP_MODE_SELECTION_MAGIC = 0xF11E0A01;
+}  // namespace
+
+void CrossPointWebServerActivity::requestJoinNetworkWithoutPrompt() {
+  gSkipModeSelectionMagic = SKIP_MODE_SELECTION_MAGIC;
+}
+
 void CrossPointWebServerActivity::onEnter() {
   Activity::onEnter();
 
@@ -72,7 +93,7 @@ void CrossPointWebServerActivity::onEnter() {
 
   // Heap-critical transition: WiFi (~45KB) plus the web server have to fit in
   // what's left of the ~380KB parts. SD-font caches retained for the CJK UI
-  // fallback (mini glyph/kern arenas, kern class tables) are rebuildable on
+  // fallback (mini glyph/kern arenas, ligature tables) are rebuildable on
   // demand — release them up front instead of aborting in startWebServer()
   // when the heap comes up short (observed on X3 with a Korean SD font).
   if (auto* fcm = renderer.getFontCacheManager()) {
@@ -88,6 +109,18 @@ void CrossPointWebServerActivity::onEnter() {
   connectedSSID.clear();
   lastHandleClientTime = 0;
   requestUpdate();
+
+  // Pre-selected by BLE files.open, or back from the heap-defrag reboot on a
+  // pristine heap: skip the mode picker and go straight into Join Network
+  // (onNetworkModeSelected won't reboot again while startInJoinNetwork is set).
+  if (startInJoinNetwork || gSkipModeSelectionMagic == SKIP_MODE_SELECTION_MAGIC) {
+    if (gSkipModeSelectionMagic == SKIP_MODE_SELECTION_MAGIC) {
+      gSkipModeSelectionMagic = 0;  // one entry only; a later manual open still asks
+      LOG_INF("WEBACT", "Mode selection skipped (requested over BLE); joining saved network");
+    }
+    onNetworkModeSelected(NetworkMode::JOIN_NETWORK);
+    return;
+  }
 
   // Launch network mode selection subactivity
   LOG_DBG("WEBACT", "Launching NetworkModeSelectionActivity...");
@@ -110,6 +143,11 @@ void CrossPointWebServerActivity::onExit() {
   stopDnsServer();
   MDNS.end();
 
+  // Web uploads may have installed or removed plugins. Non-touch devices
+  // reboot below (setup() re-reads everything), but touch devices end the
+  // session in place, so re-read event subscriptions here.
+  pluginevents::refreshSubscriptions();
+
   // Skip reboot if WiFi was never activated (e.g. user backed out of mode selection).
   if (WiFi.getMode() != WIFI_MODE_NULL) {
     if (isApMode) {
@@ -125,13 +163,33 @@ void CrossPointWebServerActivity::onExit() {
 }
 
 void CrossPointWebServerActivity::onNetworkModeSelected(const NetworkMode mode) {
+  // Join Network brings up WiFi + the web server + TLS relays, whose working set
+  // needs a large *contiguous* block. After reading/browsing the heap is
+  // fragmented enough that tight boards (X3) abort mid-activation. Reboot once
+  // into a pristine heap and land straight back here; the flag prevents a second
+  // reboot on that return. No-op on touch boards, which fall through.
+  if (mode == NetworkMode::JOIN_NETWORK && !startInJoinNetwork) {
+    silentRestartToJoinNetwork();  // does not return on non-touch boards
+  }
+
   const char* modeName = "Join Network";
   if (mode == NetworkMode::CONNECT_CALIBRE) {
     modeName = "Connect to Calibre";
   } else if (mode == NetworkMode::CREATE_HOTSPOT) {
     modeName = "Create Hotspot";
+#if FREEINK_CAP_USB_MSC
+  } else if (mode == NetworkMode::USB_DRIVE) {
+    modeName = "USB Drive";
+#endif
   }
   LOG_DBG("WEBACT", "Network mode selected: %s", modeName);
+
+#if FREEINK_CAP_USB_MSC
+  if (mode == NetworkMode::USB_DRIVE) {
+    activityManager.goToUsbDrive();
+    return;
+  }
+#endif
 
   networkMode = mode;
   isApMode = (mode == NetworkMode::CREATE_HOTSPOT);
@@ -182,14 +240,7 @@ void CrossPointWebServerActivity::reportDeviceTrackingOnConnect() {
   // independently configured, so this is worth attempting whenever WiFi comes
   // up here, same reasoning as OpdsBookBrowserActivity's version of this call.
   FouladDeviceTracking::flushPendingKOReaderSync();
-
-  const auto& servers = OPDS_STORE.getServers();
-  const auto it =
-      std::find_if(servers.begin(), servers.end(), [](const OpdsServer& s) { return s.url == FOULAD_EBOOKS_URL; });
-  if (it == servers.end()) return;  // no Foulad eBooks account configured -- nothing to register with
-
-  FouladDeviceTracking::registerDevice(it->username, it->password);
-  FouladDeviceTracking::reportDeviceStats(it->username, it->password);
+  FouladReadingPosition::flushPending();
 }
 
 void CrossPointWebServerActivity::onWifiSelectionComplete(const bool connected) {
@@ -287,12 +338,31 @@ void CrossPointWebServerActivity::startWebServer() {
 
   // Create the web server instance
   webServer.reset(new CrossPointWebServer());
+  // An upload holds loop() inside handleClient(), so input is sampled on each received chunk instead. On a slow
+  // link chunks come ~0.5 s apart, so a button found down gets a second sample past the SDK's 5 ms debounce.
+  webServer->setUploadCancelCheck([this] {
+    mappedInput.update(true);
+    if (gpio.rawInputActive()) {
+      delay(6);
+      mappedInput.update(true);
+    }
+    leaveRequested = leaveRequested || mappedInput.isPressed(MappedInputManager::Button::Back) ||
+                     mappedInput.wasPressed(MappedInputManager::Button::Back) || mappedInput.wasHomeGesture();
+    return leaveRequested;
+  });
   webServer->begin();
 
   if (webServer->isRunning()) {
     state = WebServerActivityState::SERVER_RUNNING;
     LOG_DBG("WEBACT", "Web server started successfully");
     lastWifiBars = isApMode ? 0 : barsForRssi(WiFi.RSSI(), 0);
+
+    // The device is online: deliver queued plugin events through their
+    // manifest handlers. STA only (AP mode has no internet route); bounded by
+    // the drain's per-call event budget so serving is not noticeably delayed.
+    if (!isApMode) {
+      pluginevents::drain(&renderer);
+    }
 
     // Force an immediate render since we're transitioning from a subactivity
     // that had its own rendering task. We need to make sure our display is shown.
@@ -311,6 +381,16 @@ void CrossPointWebServerActivity::loop() {
     // Handle DNS requests for captive portal (AP mode only)
     if (isApMode && dnsServer) {
       dnsServer->processNextRequest();
+    }
+
+    // The phone asked to end this service (POST /api/session/close). Hand the
+    // radio back to BLE so it can pick another one -- BLE and WiFi cannot be up
+    // together on the C3, so this has to be a full handover, not a mode switch.
+    if (webServer && webServer->sessionCloseDue()) {
+      LOG_INF("WEBACT", "Session closed by phone; returning to Bluetooth");
+      state = WebServerActivityState::SHUTTING_DOWN;
+      silentRestartToBluetooth();  // does not return
+      return;
     }
 
     // STA mode: Monitor WiFi connection health
@@ -358,6 +438,14 @@ void CrossPointWebServerActivity::loop() {
       }
     }
 
+    // Read this pass's Back/Home before the request loop: the loop pumps input
+    // itself (every 64 iterations), and each pump clears the edges the main loop
+    // just sampled, so a short Back press was often lost.
+    if (mappedInput.wasReleased(MappedInputManager::Button::Back) || mappedInput.wasHomeGesture()) {
+      onGoHome();
+      return;
+    }
+
     // Handle web server requests - maximize throughput with watchdog safety
     if (webServer && webServer->isRunning()) {
       const unsigned long timeSinceLastHandleClient = millis() - lastHandleClientTime;
@@ -370,11 +458,33 @@ void CrossPointWebServerActivity::loop() {
       // Reset watchdog BEFORE processing - HTTP header parsing can be slow
       resetTaskWatchdogIfSubscribed();
 
-      // Process HTTP requests in tight loop for maximum throughput
-      // More iterations = more data processed per main loop cycle
+      // Process HTTP requests in a tight loop for throughput, but bounded by
+      // WALL-CLOCK time and not just an iteration count.
+      //
+      // handleClient() blocks for up to HTTP_MAX_DATA_WAIT (5000 ms,
+      // WebServer.h:66) whenever a client opens a connection and never completes
+      // its request -- which Safari and macOS do routinely, opening speculative
+      // connections they may never use. At 500 iterations that is potentially tens
+      // of minutes inside this loop: no main loop, no repaint, no [MEM] heartbeat
+      // and no way out, since the Back/Home check below only runs between calls.
+      // The device is not crashed, but it is indistinguishable from frozen and only
+      // a manual reload clears it. Observed twice on the reference X3 opening File
+      // Transfer from an Apple client, the second time with no file listing served
+      // at all -- it stalled on the connection, not on any request.
+      //
+      // The budget caps a stalled client at one blocking wait per main-loop cycle
+      // instead of five hundred. It cannot make a single wait shorter; that is the
+      // library's timeout, not ours.
       constexpr int MAX_ITERATIONS = 500;
+      constexpr unsigned long HANDLE_CLIENT_BUDGET_MS = 200;
+      const unsigned long handleClientStart = millis();
       for (int i = 0; i < MAX_ITERATIONS && webServer->isRunning(); i++) {
         webServer->handleClient();
+        if (millis() - handleClientStart >= HANDLE_CLIENT_BUDGET_MS) break;
+        if (leaveRequested) {
+          onGoHome();
+          return;
+        }
         // Reset watchdog every 32 iterations
         if ((i & 0x1F) == 0x1F) {
           resetTaskWatchdogIfSubscribed();
@@ -383,9 +493,9 @@ void CrossPointWebServerActivity::loop() {
         if ((i & 0x3F) == 0x3F) {
           yield();
           // Pump input inside this blocking loop so exit events remain responsive.
-          mappedInput.update();
-          // This update consumes the one-shot Home event before ActivityManager
-          // can see it, so handle Home here alongside Back.
+          mappedInput.update(true);
+          // Home remains available now; other configured actions are deferred
+          // to the next main-loop pass.
           if (mappedInput.wasReleased(MappedInputManager::Button::Back) || mappedInput.wasHomeGesture()) {
             onGoHome();
             return;

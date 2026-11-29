@@ -14,7 +14,7 @@
 #include "util/TaskWatchdog.h"
 
 namespace {
-constexpr const char* HOSTNAME = "crosspoint";
+constexpr const char* HOSTNAME = "midad";
 }  // namespace
 
 void CalibreConnectActivity::onEnter() {
@@ -100,13 +100,6 @@ void CalibreConnectActivity::startWebServer() {
   } else {
     state = CalibreConnectState::ERROR;
     requestUpdate();
-  }
-}
-
-void CalibreConnectActivity::stopWebServer() {
-  if (webServer) {
-    webServer->stop();
-    webServer.reset();
   }
 }
 

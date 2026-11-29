@@ -1,6 +1,8 @@
 #pragma once
-#include <OpdsParser.h>
 
+#include <OpdsEntry.h>
+
+#include <atomic>
 #include <string>
 #include <utility>
 #include <vector>
@@ -15,18 +17,7 @@
  */
 class OpdsBookBrowserActivity final : public Activity {
  public:
-  enum class BrowserState {
-    CHECK_WIFI,
-    WIFI_SELECTION,
-    LOADING,
-    BROWSING,
-    DOWNLOADING,
-    ERROR,
-    SEARCH_INPUT,
-    // A newer firmware build was named by the catalog server. Not a step in
-    // browsing -- an offer laid over it, which Cancel returns from.
-    UPDATE_PROMPT
-  };
+  enum class BrowserState { CHECK_WIFI, WIFI_SELECTION, LOADING, BROWSING, DOWNLOADING, ERROR, SEARCH_INPUT };
 
   explicit OpdsBookBrowserActivity(GfxRenderer& renderer, MappedInputManager& mappedInput, OpdsServer server)
       : Activity("OpdsBookBrowser", renderer, mappedInput), buttonNavigator(), server(std::move(server)) {}
@@ -113,6 +104,10 @@ class OpdsBookBrowserActivity final : public Activity {
   static constexpr int GRID_BOTTOM_MARGIN = 40;     // reserved for button hints
   static constexpr int NO_GRID_PAGE_LOADED = -1;
   int loadedGridPageStart = NO_GRID_PAGE_LOADED;
+  // Grid page whose covers render() found missing. render() runs on the render
+  // task; covers are fetched by loop() on the main task, so every network request
+  // (and the shared keep-alive session) stays on one task.
+  std::atomic<int> pendingCoverPageStart{NO_GRID_PAGE_LOADED};
 
   // Total space reserved below a cover for its (up to GRID_TITLE_LINES-line) title caption.
   // Computed from actual font metrics rather than a fixed constant: the Arabic font's line
@@ -144,6 +139,12 @@ class OpdsBookBrowserActivity final : public Activity {
   // on the page, 0-based. `eraseFirst` clears the cell's footprint before drawing, which
   // the fast path needs because it paints over a live frame instead of a cleared one.
   void drawGridCell(const GridLayout& layout, int pageStart, int slot, bool eraseFirst) const;
+  // Entry under a screen tap at (x, y), or -1. Mirrors render()'s geometry for the
+  // plain list, the nav strips and the grid cells.
+  int entryIndexAt(const GridLayout& layout, int x, int y) const;
+  static int gridColumnForSlot(const GridLayout& layout, int slot);
+  // What Confirm does on the selected entry: search, download or navigate.
+  void activateSelected();
 
   // Selector fast path helper: toggles only the 4px selection-ring border around a cell --
   // no SD read, no BMP decode, cover art and title untouched. The ring lives entirely in
@@ -202,17 +203,12 @@ class OpdsBookBrowserActivity final : public Activity {
   void checkAndConnectWifi();
   void launchWifiSelection();
   void onWifiSelectionComplete(bool connected);
-  // Raises the update offer if registration came back naming a newer build. Reads a
-  // cached string; makes no request. An earlier version of this asked GitHub from
-  // here and aborted the device -- see the implementation.
-  void maybeOfferFirmwareUpdate();
-  // Counts painted BROWSING frames, so the offer waits until the catalog it covers
-  // is actually on screen.
-  uint8_t browsingFramesRendered = 0;
   void fetchFeed(const std::string& path);
   void navigateToEntry(const OpdsEntry& entry);
   void navigateBack();
   void downloadBook(const OpdsEntry& book);
+  // Frees the feed working set before a download. Returns MaxAlloc afterwards.
+  uint32_t releaseWorkingMemoryForDownload();
   void launchSearch();
   void performSearch(const std::string& query);
   // Only actually in-flight network work should block auto-sleep -- a page
@@ -221,10 +217,6 @@ class OpdsBookBrowserActivity final : public Activity {
   // kept the device (and its WiFi radio) awake for as long as Foulad
   // eBooks/OPDS stayed the foreground activity, even fully idle -- a real
   // battery-drain path (user report).
-  bool preventAutoSleep() override {
-    // UPDATE_PROMPT holds the device awake for the same reason OtaUpdateActivity
-    // does: sleeping on an unanswered question loses the answer.
-    return state == BrowserState::LOADING || state == BrowserState::DOWNLOADING || state == BrowserState::UPDATE_PROMPT;
-  }
+  bool preventAutoSleep() override { return state == BrowserState::LOADING || state == BrowserState::DOWNLOADING; }
   const char* activityDebugName() const override { return "OpdsBookBrowserActivity"; }
 };

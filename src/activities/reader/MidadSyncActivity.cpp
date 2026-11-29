@@ -3,8 +3,8 @@
 #include <GfxRenderer.h>
 #include <I18n.h>
 #include <Logging.h>
-#include <OpdsParser.h>
-#include <OpdsStream.h>
+#include <Memory.h>
+#include <OpdsFeedParser.h>
 #include <WiFi.h>
 
 #include <cstdio>
@@ -12,6 +12,8 @@
 #include "CrossPointState.h"
 #include "FouladDeviceTracking.h"
 #include "FouladEbooksConfig.h"
+#include "FouladOpdsHooksPure.h"
+#include "FouladReadingPosition.h"
 #include "MappedInputManager.h"
 #include "OpdsServerStore.h"
 #include "RecentBooksStore.h"
@@ -43,6 +45,7 @@ void MidadSyncActivity::onWifiSelectionComplete(const bool success) {
   // deliver any KOReader Sync progress queued from a book closed since the
   // last reconnect (see EpubReaderActivity::onExit()).
   FouladDeviceTracking::flushPendingKOReaderSync();
+  FouladReadingPosition::flushPending();
   // A book that was only ever opened from Home has no catalog id, even though it
   // may well be in the library. Rather than telling the user to go and open it from
   // Library -- which is a chore that exists only because of how the id happens to be
@@ -87,13 +90,6 @@ std::string urlEncode(const std::string& in) {
   return out;
 }
 
-// Trailing digits of urn:opds-library:book:{id}. Mirrors OpdsBookBrowserActivity's
-// own extractor -- kept identical so both paths agree on what an id is.
-std::string extractId(const std::string& entryId) {
-  size_t end = entryId.size();
-  while (end > 0 && isdigit(static_cast<unsigned char>(entryId[end - 1]))) end--;
-  return end == entryId.size() ? "" : entryId.substr(end);
-}
 }  // namespace
 
 bool MidadSyncActivity::resolveBookId() {
@@ -103,9 +99,19 @@ bool MidadSyncActivity::resolveBookId() {
   if (srv == servers.end() || bookTitle.empty()) return false;
 
   const std::string url = std::string(FOULAD_EBOOKS_URL) + "/search?q=" + urlEncode(bookTitle);
-  OpdsParser parser;
-  OpdsParserStream stream{parser};
-  if (!HttpDownloader::fetchUrl(url, stream, srv->username, srv->password) || !parser) return false;
+  auto parser = makeUniqueNoThrow<OpdsFeedParser>();
+  if (!parser) {
+    LOG_ERR("SYNC", "OOM: feed parser");
+    return false;
+  }
+  parser->setCaptureDescriptions(false);  // only ids and titles are matched here
+  OpdsFeedParser* const sink = parser.get();
+  if (!HttpDownloader::fetchUrl(
+          url, [sink](const uint8_t* data, const size_t len) { return sink->write(data, len) == len; }, srv->username,
+          srv->password) ||
+      parser->error()) {
+    return false;
+  }
 
   // Match on the filename the downloader WOULD have produced, not on title text.
   // That string is how the local file got its name in the first place
@@ -118,11 +124,12 @@ bool MidadSyncActivity::resolveBookId() {
   const std::string localStem = dot == std::string::npos ? localName : localName.substr(0, dot);
 
   std::string found;
-  for (const auto& entry : parser.getBooks()) {
+  for (const auto& entry : parser->takeEntries()) {
+    if (entry.type != OpdsEntryType::BOOK) continue;
     const std::string stem =
         StringUtils::sanitizeFilename((entry.author.empty() ? "" : entry.author + " - ") + entry.title);
     if (stem != localStem) continue;
-    const std::string id = extractId(entry.id);
+    const std::string id = FouladOpdsHooks::extractFouladBookId(entry.id);
     if (id.empty()) continue;
     if (!found.empty() && found != id) return false;  // ambiguous: refuse rather than guess
     found = id;
@@ -149,15 +156,8 @@ void MidadSyncActivity::performSync() {
     return;
   }
 
-  // Refresh the registration first, exactly as reportDeviceTrackingOnConnect() does
-  // when entering the catalog. Without this a device that only ever syncs -- never
-  // browsing Library after an update -- keeps whatever firmware version it last
-  // registered with. Observed stale across three releases, which quietly misattributes
-  // every debug log, since those carry no version line of their own to fall back to.
-  FouladDeviceTracking::registerDevice(it->username, it->password);
-
   FouladReadingPosition::Position fetched;
-  const bool ok = FouladReadingPosition::sync(it->username, it->password, fouladBookId, progressPercent, page,
+  const bool ok = FouladReadingPosition::sync(it->username, it->password, fouladBookId, epubPath, progressPercent, page,
                                               totalPages, /*readAtEpochSeconds=*/0, readAtAgeSeconds, fetched);
 
   RenderLock lock(*this);

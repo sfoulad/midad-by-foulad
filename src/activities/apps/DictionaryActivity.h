@@ -1,6 +1,7 @@
 #pragma once
 
 #include "../Activity.h"
+#include "components/UITheme.h"
 #include "util/ButtonNavigator.h"
 
 class DictionaryActivity final : public Activity {
@@ -18,4 +19,5 @@ class DictionaryActivity final : public Activity {
 
   void selectCurrent();
   void lookupTypedWord(const std::string& word);
+  Rect listRect() const;
 };

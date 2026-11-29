@@ -1,12 +1,17 @@
 #pragma once
 
+#include "CrossPointSettings.h"
 #include "activities/Activity.h"
 #include "components/UiAppHost.h"
 #include "util/ButtonNavigator.h"
 
-// Top-anchored frontlight overlay opened by a top-edge down-swipe. It drives
-// brightness and warmth live, and includes only a sun on/off control; Night
-// Mode deliberately lives in the reader menu instead.
+// Top-anchored control center opened by a top-edge down-swipe, a status-bar tap,
+// or a button bound to "Control Center" (iOS Control Center style): a grabber,
+// the frontlight brightness/warmth sliders (on boards with a light), and a row
+// of quick-setting icons — night mode, ghost-cleanup refresh, reading
+// orientation, reader touch controls, and Bluetooth. Enabled toggles have filled
+// rounded squares; all other controls are outlined. The grabber sits
+// along the panel's bottom edge, the edge the sheet is dragged from.
 class FrontlightPanelActivity final : public Activity, private UiAppHost {
   ButtonNavigator buttonNavigator;
 
@@ -23,7 +28,17 @@ class FrontlightPanelActivity final : public Activity, private UiAppHost {
   // reflected user intent in the first place.
   bool lightOnChanged = false;
   bool draggingSlider = false;
+  // The touch tile toggles SETTINGS.touchReaderControls between off and this
+  // remembered mode, so a Swipe or Inverted Tap user gets their mode back
+  // rather than the Tap default. Seeded from the setting in onEnter().
+  uint8_t touchModeRestore = CrossPointSettings::TOUCH_READER_ON;
   int panelBottom = 0;
+
+  // Quick settings, left to right: night mode, refresh, orientation, touch, Bluetooth.
+  static constexpr int kTileCount = 5;
+
+  // SliderRowProps embeds a StyleSet, so keep it off the render stack.
+  freeink::ui::SliderRowProps rowProps;
 
   static void panelScreen(UiScreen& screen, void* user);
   static void onBrightnessEvent(const freeink::ui::ActionEvent& event, void* user);
@@ -31,15 +46,29 @@ class FrontlightPanelActivity final : public Activity, private UiAppHost {
   static void onToggleEvent(const freeink::ui::ActionEvent& event, void* user);
   static void onBrightnessStepEvent(const freeink::ui::ActionEvent& event, void* user);
   static void onWarmthStepEvent(const freeink::ui::ActionEvent& event, void* user);
+  static void onTileEvent(const freeink::ui::ActionEvent& event, void* user);
 
   void buildPanelScreen(UiScreen& screen);
-  void addStepSlider(UiScreen& screen, const freeink::ui::Rect& row, uint8_t value, freeink::ui::ActionId sliderAction,
-                     freeink::ui::ActionId stepAction);
+  // One slider row: a caption line (name + live percentage) above
+  // [-] [draggable 1-bit capsule] [+], plus a lamp on/off button after the +
+  // when showToggle is set (the brightness row).
+  void addSliderRow(UiScreen& screen, const char* label, uint8_t value, freeink::ui::ActionId sliderAction,
+                    freeink::ui::ActionId stepAction, bool showToggle);
   int computePanelBottom() const;
   void adjustBrightness(int delta);
   void adjustWarmth(int delta);
   void toggleLight();
+  void runTile(int idx);
+  // Copy the panel's live brightness/warmth/lightOn into SETTINGS and save if
+  // anything actually changed. onExit() runs it on every way out.
+  void persistLightSettings();
   void close();
+
+  // One-shot: a tile that rewrote the whole frame (night mode) re-drives it
+  // with the ghost-cleanup waveform on the next render. The "refresh" tile does
+  // not use this — it closes the panel and promotes the repaint underneath
+  // instead (GfxRenderer::promoteNextRefresh).
+  bool cleanRefreshPending = false;
 
  public:
   explicit FrontlightPanelActivity(GfxRenderer& renderer, MappedInputManager& mappedInput);

@@ -2,16 +2,20 @@
 
 #include <Bitmap.h>
 #include <Epub.h>
+#include <FontCacheManager.h>
 #include <FsHelpers.h>
 #include <GfxRenderer.h>
 #include <HalStorage.h>
 #include <I18n.h>
 #include <Logging.h>
-#include <OpdsStream.h>
+#include <Memory.h>
+#include <OpdsFeedParser.h>
 #include <ScriptDetector.h>
 #include <WiFi.h>
 
 #include <algorithm>
+#include <cstdarg>
+#include <cstdio>
 #include <memory>
 
 #include "CrossPointState.h"
@@ -19,6 +23,7 @@
 #include "FouladEbooksConfig.h"
 #include "FouladOpdsHooks.h"
 #include "MappedInputManager.h"
+#include "MidadArabicKeyboard.h"
 #include "OpdsCoverCache.h"
 #include "OpdsServerStore.h"
 #include "SilentRestart.h"
@@ -51,7 +56,7 @@ constexpr int LIST_ROW_VERTICAL_PADDING = 6;
 // Navigation entries WITHOUT art stay text rows on purpose: that is the Prev/Next page
 // strip and any plain category link, none of which are things to show a cell for.
 bool isGridItem(const OpdsEntry& entry) {
-  return entry.type == OpdsEntryType::BOOK || (entry.type == OpdsEntryType::NAVIGATION && !entry.coverUrl.empty());
+  return entry.type == OpdsEntryType::BOOK || (entry.type == OpdsEntryType::NAVIGATION && !entry.coverHref.empty());
 }
 
 int moveHorizontalInGrid(const int currentIndex, const int totalItems, const bool moveRight) {
@@ -81,12 +86,46 @@ int moveVerticalInGrid(const int currentIndex, const int totalItems, const int c
 // fetch/parse/auth failures below stay opt-in.
 void saveOpdsDiagnosticLog(const std::string& context, bool force = false) {
   if (!force && !DebugLogging::enabled()) return;
-  std::string info = "[OPDS-ERROR] CrossPoint version: " CROSSPOINT_VERSION;
+  std::string info = "[OPDS-ERROR] CrossPoint version: ";
+  info += CROSSPOINT_VERSION;
   info += " | Context: " + context;
   info += "\nLast logs:\n" + getLastLogs();
 
   RollingSdLog::append(DebugLog::PATH, info, DebugLog::MAX_LINES, force);
   LOG_INF("OPDS", "Saved diagnostic log to %s", DebugLog::PATH);
+}
+
+// What the heap guards below log through, instead of saveOpdsDiagnosticLog().
+//
+// Those guards fire exactly where RollingSdLog::append() refuses to write (free heap
+// under its MIN_SAFE_HEAP_BYTES floor), and building the std::string that call wants
+// is itself the throwing-`new` hazard the guard just declined -- so the one event
+// worth a log line was the one most likely to be dropped. Real capture, from a device
+// that hit both arms: "[OPDS] Skipped FETCH diagnostic log, low heap: free=28992".
+//
+// One stack buffer, one snprintf, one O_APPEND write: the line always lands. The
+// rolling-buffer tail is an upgrade added on top only when the heap can take it,
+// since getLastLogs() is the expensive half.
+__attribute__((format(printf, 1, 2))) void saveHeapGuardLog(const char* fmt, ...) {
+  char line[224];
+  int len = snprintf(line, sizeof(line), "[OPDS-ERROR] %s free=%u largest=%u | ", CROSSPOINT_VERSION,
+                     static_cast<unsigned>(ESP.getFreeHeap()), static_cast<unsigned>(ESP.getMaxAllocHeap()));
+  if (len < 0) return;
+  if (static_cast<size_t>(len) < sizeof(line)) {
+    va_list args;
+    va_start(args, fmt);
+    const int extra = vsnprintf(line + len, sizeof(line) - static_cast<size_t>(len), fmt, args);
+    va_end(args);
+    if (extra > 0) len += extra;
+  }
+  // snprintf reports the length it WOULD have written; clamp to what is in the buffer.
+  if (static_cast<size_t>(len) >= sizeof(line)) len = static_cast<int>(sizeof(line)) - 1;
+  RollingSdLog::appendRaw(DebugLog::PATH, line, static_cast<size_t>(len), DebugLog::MAX_LINES, /*force=*/true);
+  LOG_ERR("OPDS", "%s", line);
+
+  if (ESP.getFreeHeap() >= RollingSdLog::MIN_SAFE_HEAP_BYTES) {
+    RollingSdLog::append(DebugLog::PATH, "Last logs:\n" + getLastLogs(), DebugLog::MAX_LINES, /*force=*/true);
+  }
 }
 
 // Rolling browse trace, tagged into the shared debug log (see util/DebugLog.h):
@@ -154,34 +193,11 @@ void OpdsBookBrowserActivity::onExit() {
 }
 
 void OpdsBookBrowserActivity::loop() {
-  if (state == BrowserState::UPDATE_PROMPT) {
-    if (mappedInput.wasPressed(MappedInputManager::Button::Confirm)) {
-      // Reboots into the OTA flow rather than downloading here: this session has an
-      // OPDS feed and its cover cache resident, and the firmware download needs more
-      // contiguous heap than that leaves. Does not return.
-      silentRestartToOtaCheck();
-      return;
-    }
-    if (mappedInput.wasPressed(MappedInputManager::Button::Back)) {
-      state = BrowserState::BROWSING;  // declined; carry on browsing
-      requestUpdate();
-      return;
-    }
-    return;  // nothing else acts while the offer is up
-  }
-
-  maybeOfferFirmwareUpdate();
-  // The offer can go up mid-frame; hand this frame to it rather than letting a
-  // keypress fall through to the catalog underneath.
-  if (state == BrowserState::UPDATE_PROMPT) return;
-
   if (state == BrowserState::WIFI_SELECTION || state == BrowserState::SEARCH_INPUT) {
     return;
   }
 
   // Re-check for a pushed settings change every ~30s while sitting on the
-  // catalog -- see FouladOpdsHooks::pollDeviceTracking().
-  FouladOpdsHooks::pollDeviceTracking(server, state == BrowserState::BROWSING);
 
   if (consumeConfirm && mappedInput.wasReleased(MappedInputManager::Button::Confirm)) {
     consumeConfirm = false;
@@ -208,6 +224,19 @@ void OpdsBookBrowserActivity::loop() {
     return;
   }
 
+  if (state == BrowserState::BROWSING) {
+    const int coverPage = pendingCoverPageStart.exchange(NO_GRID_PAGE_LOADED);
+    if (coverPage != NO_GRID_PAGE_LOADED) {
+      // Hold the render lock so the render task cannot draw this page while its
+      // covers (and the progress popup) are being written.
+      RenderLock lock(*this);
+      const GridLayout layout = computeGridLayout();
+      if (layout.isGridPage && !entries.empty() && loadedGridPageStart != coverPage) {
+        loadGridPageCovers(layout, coverPage);
+      }
+    }
+  }
+
   if (state == BrowserState::CHECK_WIFI || state == BrowserState::LOADING) {
     if (mappedInput.wasReleased(MappedInputManager::Button::Back)) {
       state == BrowserState::CHECK_WIFI ? onGoHome() : navigateBack();
@@ -228,17 +257,19 @@ void OpdsBookBrowserActivity::loop() {
     // selector vanished.
     const bool onGridItem = !entries.empty() && isGridItem(entries[selectorIndex]);
 
-    if (mappedInput.wasReleased(MappedInputManager::Button::Confirm)) {
-      if (!entries.empty()) {
-        const auto& entry = entries[selectorIndex];
-        if (entry.type == OpdsEntryType::SEARCH) {
-          launchSearch();
-        } else if (entry.type == OpdsEntryType::BOOK) {
-          downloadBook(entry);
-        } else {
-          navigateToEntry(entry);
-        }
+    int tapX = 0;
+    int tapY = 0;
+    if (mappedInput.wasScreenTapped(tapX, tapY)) {
+      const int hit = entryIndexAt(layout, tapX, tapY);
+      if (hit >= 0) {
+        selectorIndex = hit;
+        activateSelected();
+        return;
       }
+    }
+
+    if (mappedInput.wasReleased(MappedInputManager::Button::Confirm)) {
+      activateSelected();
     } else if (mappedInput.wasReleased(MappedInputManager::Button::Back)) {
       navigateBack();
     }
@@ -338,12 +369,19 @@ void OpdsBookBrowserActivity::loop() {
 
       buttonNavigator.onRelease({MappedInputManager::Button::Up}, moveUp);
       buttonNavigator.onRelease({MappedInputManager::Button::Down}, moveDown);
-      buttonNavigator.onRelease({MappedInputManager::Button::Right}, moveRight);
-      buttonNavigator.onRelease({MappedInputManager::Button::Left}, moveLeft);
+      // A mirrored (RTL) grid puts the next book on the left, so the physical
+      // Left/Right buttons swap to keep moving the way they point.
+      const bool rtlGrid = I18N.isRtl();
+      const std::function<void()> towardRight =
+          rtlGrid ? std::function<void()>(moveLeft) : std::function<void()>(moveRight);
+      const std::function<void()> towardLeft =
+          rtlGrid ? std::function<void()>(moveRight) : std::function<void()>(moveLeft);
+      buttonNavigator.onRelease({MappedInputManager::Button::Right}, towardRight);
+      buttonNavigator.onRelease({MappedInputManager::Button::Left}, towardLeft);
       buttonNavigator.onContinuous({MappedInputManager::Button::Up}, moveUp);
       buttonNavigator.onContinuous({MappedInputManager::Button::Down}, moveDown);
-      buttonNavigator.onContinuous({MappedInputManager::Button::Right}, moveRight);
-      buttonNavigator.onContinuous({MappedInputManager::Button::Left}, moveLeft);
+      buttonNavigator.onContinuous({MappedInputManager::Button::Right}, towardRight);
+      buttonNavigator.onContinuous({MappedInputManager::Button::Left}, towardLeft);
     } else {
       // Selection is in a nav strip (top or bottom) of a grid page: a small
       // flat list scoped to that strip; Up/Down hand off to/from the grid.
@@ -376,25 +414,6 @@ void OpdsBookBrowserActivity::loop() {
 }
 
 void OpdsBookBrowserActivity::render(RenderLock&&) {
-  if (state == BrowserState::BROWSING && browsingFramesRendered < 2) browsingFramesRendered++;
-
-  if (state == BrowserState::UPDATE_PROMPT) {
-    const auto& metrics = UITheme::getInstance().getMetrics();
-    const int lineHeight = renderer.getLineHeight(UI_10_FONT_ID);
-    const int top = (renderer.getScreenHeight() - lineHeight * 3) / 2;
-    renderer.clearScreen();
-    GUI.drawHeader(renderer, Rect{0, metrics.topPadding, renderer.getScreenWidth(), metrics.headerHeight},
-                   tr(STR_UPDATE));
-    renderer.drawCenteredText(UI_10_FONT_ID, top, tr(STR_NEW_UPDATE), true, EpdFontFamily::BOLD);
-    renderer.drawCenteredText(
-        UI_10_FONT_ID, top + lineHeight + metrics.verticalSpacing,
-        (std::string(tr(STR_NEW_VERSION)) + FouladDeviceTracking::pendingFirmwareUpdate()).c_str());
-    const auto labels = mappedInput.mapLabels(tr(STR_CANCEL), tr(STR_UPDATE), "", "");
-    GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
-    renderer.displayBuffer();
-    return;
-  }
-
   // Selector fast path. Moving the selection one cell changes two frames' worth of pixels,
   // but a full repaint re-opens and re-decodes EVERY cover on the page from the SD card
   // (see drawGridCell) -- on a page of covers that re-read is essentially the entire cost
@@ -592,7 +611,7 @@ void OpdsBookBrowserActivity::render(RenderLock&&) {
   }
 
   if (layout.isGridPage && !entries.empty() && loadedGridPageStart != gridPageStart) {
-    loadGridPageCovers(layout, gridPageStart);
+    pendingCoverPageStart.store(gridPageStart);
   }
 }
 
@@ -624,7 +643,7 @@ bool OpdsBookBrowserActivity::canFastRepaintSelector() const {
 }
 
 void OpdsBookBrowserActivity::drawGridSelectionRing(const GridLayout& layout, const int slot, const bool black) const {
-  const int col = slot % layout.columns;
+  const int col = gridColumnForSlot(layout, slot);
   const int row = slot / layout.columns;
   const int titleHeight = getGridTitleHeight();
   const int cellX = gridStartXFor(layout) + col * (layout.coverWidth + GRID_GUTTER);
@@ -647,6 +666,72 @@ int OpdsBookBrowserActivity::gridTopFor(const GridLayout& layout) const {
 // Extracted so the full-page render and the selector fast path draw a cell through exactly
 // the same code -- two copies of this would drift, and a cell that renders differently
 // depending on which path touched it is the kind of bug that only shows up on device.
+void OpdsBookBrowserActivity::activateSelected() {
+  if (entries.empty()) return;
+  const auto& entry = entries[selectorIndex];
+  if (entry.type == OpdsEntryType::SEARCH) {
+    launchSearch();
+  } else if (entry.type == OpdsEntryType::BOOK) {
+    downloadBook(entry);
+  } else {
+    navigateToEntry(entry);
+  }
+}
+
+// Arabic/Persian UI fills each grid row from the right, like the Apps grid. The
+// mapping is its own inverse, so it also turns a tapped column back into a slot.
+int OpdsBookBrowserActivity::gridColumnForSlot(const GridLayout& layout, const int slot) {
+  const int col = slot % layout.columns;
+  return I18N.isRtl() ? layout.columns - 1 - col : col;
+}
+
+int OpdsBookBrowserActivity::entryIndexAt(const GridLayout& layout, const int x, const int y) const {
+  if (entries.empty() || x < 0 || y < GRID_CONTENT_TOP) return -1;
+  const int rowHeight = getListRowHeight();
+  if (rowHeight <= 0) return -1;
+
+  if (!layout.isGridPage) {
+    const int pageItems = getListPageItems(rowHeight);
+    const int pageStartIndex = selectorIndex / pageItems * pageItems;
+    const int row = (y - GRID_CONTENT_TOP) / rowHeight;
+    const int index = pageStartIndex + row;
+    if (row >= pageItems || index >= static_cast<int>(entries.size())) return -1;
+    return index;
+  }
+
+  // Nav strip above the grid.
+  const int topRow = (y - GRID_CONTENT_TOP) / rowHeight;
+  if (topRow < layout.topNavCount) return topRow;
+
+  // Nav strip below the grid.
+  const int pageHeight = renderer.getScreenHeight();
+  const int bottomCount = static_cast<int>(entries.size()) - layout.bottomNavStart;
+  if (bottomCount > 0) {
+    const int bottomTop = pageHeight - GRID_BOTTOM_MARGIN - bottomCount * rowHeight;
+    if (y >= bottomTop) {
+      const int row = (y - bottomTop) / rowHeight;
+      return row < bottomCount ? layout.bottomNavStart + row : -1;
+    }
+  }
+
+  // Grid cells, on the page render() shows for the current selection.
+  const bool selectionInGrid = isGridItem(entries[selectorIndex]);
+  const int localSelector = selectionInGrid ? selectorIndex - layout.bookStart : 0;
+  const int gridPageStart = (localSelector / layout.itemsPerPage) * layout.itemsPerPage;
+  const int cellW = layout.coverWidth + GRID_GUTTER;
+  const int cellH = layout.coverHeight + getGridTitleHeight() + GRID_GUTTER;
+  const int relX = x - gridStartXFor(layout);
+  const int relY = y - gridTopFor(layout);
+  if (relX < 0 || relY < 0 || cellW <= 0 || cellH <= 0) return -1;
+  const int visualCol = relX / cellW;
+  const int row = relY / cellH;
+  if (visualCol >= layout.columns || relX % cellW >= layout.coverWidth) return -1;
+  const int slot = row * layout.columns + gridColumnForSlot(layout, visualCol);
+  const int pageCount = std::min(layout.itemsPerPage, layout.bookCount - gridPageStart);
+  if (slot >= pageCount) return -1;
+  return layout.bookStart + gridPageStart + slot;
+}
+
 void OpdsBookBrowserActivity::drawGridCell(const GridLayout& layout, const int pageStart, const int slot,
                                            const bool eraseFirst) const {
   const int bookIdx = layout.bookStart + pageStart + slot;
@@ -654,7 +739,7 @@ void OpdsBookBrowserActivity::drawGridCell(const GridLayout& layout, const int p
   const auto& entry = entries[bookIdx];
 
   const int titleHeight = getGridTitleHeight();
-  const int col = slot % layout.columns;
+  const int col = gridColumnForSlot(layout, slot);
   const int row = slot / layout.columns;
   const int cellX = gridStartXFor(layout) + col * (layout.coverWidth + GRID_GUTTER);
   const int cellY = gridTopFor(layout) + row * (layout.coverHeight + titleHeight + GRID_GUTTER);
@@ -668,7 +753,7 @@ void OpdsBookBrowserActivity::drawGridCell(const GridLayout& layout, const int p
   }
 
   bool drawn = false;
-  if (!entry.coverUrl.empty()) {
+  if (!entry.coverHref.empty()) {
     const std::string coverPath = getOpdsCoverCachePath(entry.id, layout.coverWidth, layout.coverHeight);
     // No exists() probe before opening: on FAT each path lookup is a linear scan of a
     // directory that accumulates one file per cover ever fetched, and openFileForRead
@@ -690,7 +775,7 @@ void OpdsBookBrowserActivity::drawGridCell(const GridLayout& layout, const int p
     }
   }
   renderer.drawRect(cellX, cellY, layout.coverWidth, layout.coverHeight);
-  if (!drawn && (FouladOpdsHooks::isNewsFeed(server.url) || entry.type == OpdsEntryType::NAVIGATION)) {
+  if (!drawn && entry.type == OpdsEntryType::NAVIGATION) {
     // News entries carry no cover art -- there is no image link in the feed, so
     // nothing failed to download and nothing is going to appear later. The generic
     // book icon reads as a book that did not load; the feed's own name on a
@@ -796,18 +881,33 @@ OpdsBookBrowserActivity::GridLayout OpdsBookBrowserActivity::computeGridLayout()
 
 // Cover work is the largest transient allocation a catalogue walk makes: an HTTP
 // download plus a JPEG/PNG decode, repeated once per book on every grid page. The
-// feed itself is not the pressure -- OpdsParserStream parses it as it arrives and
-// only title/author/id text is ever retained (OpdsParser.cpp:227) -- but the covers
+// feed itself is not the pressure -- OpdsFeedParser parses it as it arrives and
+// only title/author/id text is ever retained (the SDK OpdsParser bounds every field) -- but the covers
 // land on a heap that a long walk has already fragmented. Crash 28 walked to page 2
 // of 57 with the floor sinking 41,448 -> 37,072 bytes and aborted there.
 //
 // Below the floor, covers are skipped and the placeholder icon is drawn. A grid with
 // grey boxes in it is a bad page; an abort is a lost session and a crash report. The
 // same trade is already made for the reading-stats snapshot in FouladDeviceTracking.
-static bool hasHeapForCoverWork() {
-  constexpr uint32_t COVER_MIN_FREE_HEAP = 32 * 1024;
-  constexpr uint32_t COVER_MIN_FREE_BLOCK = 12 * 1024;
-  return ESP.getFreeHeap() > COVER_MIN_FREE_HEAP && ESP.getMaxAllocHeap() > COVER_MIN_FREE_BLOCK;
+// Sized to the cover the entry actually advertises, mirroring
+// OpdsCoverCache::hasHeapForCoverDecode(). This is the PRE-LOOP gate: it runs before a
+// cover is requested, so judging an e-ink derivative by the JPEG decoder's appetite
+// stops the page before anything is fetched. Measured on an X3 with Core serving the
+// derivative: refused at largest=10,228 and 10,740 against a 12,288 floor, so
+// route=eink was never requested once and every tile drew a placeholder.
+//
+// A 160x240 1-bit PNG decompresses to ~5,040 bytes and PngToBmpConverter falls back to a
+// one-shot decode needing no 32KB window; the JPEG decoder still wants ~52KB. Unknown
+// type keeps the JPEG floor -- the conservative side is the one that cannot be decoded.
+static bool hasHeapForCoverWork(const bool isPng) {
+  constexpr uint32_t JPEG_MIN_FREE_HEAP = 32 * 1024;
+  constexpr uint32_t JPEG_MIN_FREE_BLOCK = 12 * 1024;
+  constexpr uint32_t PNG_MIN_FREE_HEAP = 12 * 1024;
+  constexpr uint32_t PNG_MIN_FREE_BLOCK = 6 * 1024;
+
+  const uint32_t minFree = isPng ? PNG_MIN_FREE_HEAP : JPEG_MIN_FREE_HEAP;
+  const uint32_t minBlock = isPng ? PNG_MIN_FREE_BLOCK : JPEG_MIN_FREE_BLOCK;
+  return ESP.getFreeHeap() > minFree && ESP.getMaxAllocHeap() > minBlock;
 }
 
 // Crash report from 1.8.40-rc: confirming a collection tile aborted with a BLANK panic
@@ -833,7 +933,7 @@ void OpdsBookBrowserActivity::loadGridPageCovers(const GridLayout& layout, const
   bool needsFetch = false;
   for (int i = pageStart; i < pageEnd; i++) {
     const auto& entry = entries[layout.bookStart + i];
-    if (entry.coverUrl.empty()) continue;
+    if (entry.coverHref.empty()) continue;
     if (!Storage.exists(getOpdsCoverCachePath(entry.id, layout.coverWidth, layout.coverHeight).c_str())) {
       needsFetch = true;
       break;
@@ -852,33 +952,65 @@ void OpdsBookBrowserActivity::loadGridPageCovers(const GridLayout& layout, const
   // the placeholder icon), so without this there's no way to diagnose a real device
   // report after the fact -- e.g. confirming whether cover/download links are still
   // https:// even after the main feed was switched to http:// (see FouladEbooksConfig.h).
-  // OpdsCoverCache already LOG_ERRs the failing coverUrl into the ring buffer; this just
+  // OpdsCoverCache already LOG_ERRs the failing coverHref into the ring buffer; this just
   // makes sure that ring buffer actually reaches an SD file the user can retrieve, the
   // same way a feed fetch failure already does via saveOpdsDiagnosticLog().
   int coverFailures = 0;
 
+  // The feed's declared type decides, plus the route as a fallback: Core marks the
+  // derivative link type="image/png", and a Library entry may carry no type at all
+  // (its cover resolves in two tiers, so naming the media type would cost a query
+  // per entry) -- in which case the /cover/eink route still identifies it.
+  const auto isPngCover = [](const OpdsEntry& entry) {
+    return entry.coverPng || entry.coverHref.find("/cover/eink") != std::string::npos;
+  };
+  const auto needsCover = [&](const OpdsEntry& entry) {
+    return !entry.coverHref.empty() &&
+           !Storage.exists(getOpdsCoverCachePath(entry.id, layout.coverWidth, layout.coverHeight).c_str());
+  };
+  const auto showProgress = [&](const int step, const int steps) {
+    if (!showingLoading) {
+      showingLoading = true;
+      popupRect = GUI.drawPopup(renderer, tr(STR_LOADING_POPUP));
+    }
+    GUI.fillPopupProgress(renderer, popupRect, 10 + (step * 90) / std::max(1, steps));
+  };
+
+  // Phase 1: fetch every missing cover's raw bytes over ONE TLS session -- up to
+  // itemsPerPage back-to-back GETs to one origin, so one handshake instead of one
+  // each. Phase 2 decodes after the session is gone: the PNG decoder needs ~11KB
+  // contiguous, and with the session held the X3's largest block was ~7KB, so every
+  // cover was downloaded and then thrown away undecoded.
+  {
+    const HttpDownloader::KeepAliveScope coverSession;
+    for (int i = pageStart; i < pageEnd; i++) {
+      const auto& entry = entries[layout.bookStart + i];
+      if (needsCover(entry)) {
+        showProgress(processedCount, totalToProcess * 2);
+        if (!hasHeapForCoverWork(isPngCover(entry))) {
+          // Heap this low does not recover within a loop; the rest of the page stays
+          // uncached and is picked up on a later visit.
+          saveHeapGuardLog("Cover fetch stopped early at book %d/%d (png=%d)", i - pageStart + 1, totalToProcess,
+                           isPngCover(entry) ? 1 : 0);
+          break;
+        }
+        // Failures are counted once, in phase 2, by what is still uncached.
+        fetchOpdsCoverRaw(entry, server.username, server.password, layout.coverWidth, layout.coverHeight);
+      }
+      processedCount++;
+    }
+  }
+
+  // Phase 2: decode what was fetched, session closed. The caller holds the render
+  // lock, so the font decompressor's glyph buffers can go too; the next draw rebuilds them.
+  if (auto* fcm = renderer.getFontCacheManager()) fcm->clearCache();
+  processedCount = totalToProcess;
   for (int i = pageStart; i < pageEnd; i++) {
     const auto& entry = entries[layout.bookStart + i];
-    if (!entry.coverUrl.empty() &&
-        !Storage.exists(getOpdsCoverCachePath(entry.id, layout.coverWidth, layout.coverHeight).c_str())) {
-      if (!showingLoading) {
-        showingLoading = true;
-        popupRect = GUI.drawPopup(renderer, tr(STR_LOADING_POPUP));
-      }
-      GUI.fillPopupProgress(renderer, popupRect, 10 + (processedCount * 90) / totalToProcess);
-      if (!hasHeapForCoverWork()) {
-        // Stop for this page rather than skipping one and trying the next: heap this
-        // low does not recover within a loop, and each further attempt is another
-        // chance to abort. The uncached covers stay uncached and are picked up on a
-        // later visit, when the walk that fragmented the heap is behind us.
-        saveOpdsDiagnosticLog("Cover fetch stopped early, low heap: free=" + std::to_string(ESP.getFreeHeap()) +
-                                  " largest=" + std::to_string(ESP.getMaxAllocHeap()) + " at book " +
-                                  std::to_string(i - pageStart + 1) + "/" + std::to_string(totalToProcess),
-                              /*force=*/true);
-        LOG_ERR("OPDS", "Cover fetch stopped early (free heap %u)", static_cast<unsigned>(ESP.getFreeHeap()));
-        break;
-      }
-      if (!ensureOpdsCoverCached(entry, server.username, server.password, layout.coverWidth, layout.coverHeight)) {
+    if (needsCover(entry)) {
+      showProgress(processedCount, totalToProcess * 2);
+      convertOpdsCoverRaw(entry, layout.coverWidth, layout.coverHeight);
+      if (!Storage.exists(getOpdsCoverCachePath(entry.id, layout.coverWidth, layout.coverHeight).c_str())) {
         coverFailures++;
       }
     }
@@ -898,6 +1030,45 @@ void OpdsBookBrowserActivity::loadGridPageCovers(const GridLayout& layout, const
 
 void OpdsBookBrowserActivity::fetchFeed(const std::string& path) {
   loadedGridPageStart = NO_GRID_PAGE_LOADED;
+  pendingCoverPageStart.store(NO_GRID_PAGE_LOADED);
+
+  // Free the PREVIOUS feed before fetching and parsing the next one.
+  //
+  // `entries = parser->takeEntries()` below only destroys the old vector at
+  // the assignment, i.e. after the parser has already built the whole new one -- so the
+  // peak is old entries + parser + new entries, every level down. On an X3 that showed
+  // as MaxAlloc falling 38,900 -> 26,612 -> 13,300 -> 10,228 across just three feeds
+  // (root, /store/lang/ar, .../books) with free heap still a healthy ~36KB: pure
+  // fragmentation, and low enough that the cover loop then refused at book 1 of 6 and
+  // no cover was ever requested.
+  //
+  // Only the feed BODY goes. navigationHistory is a vector of path strings and
+  // currentPath is one string -- Back rebuilds a level by re-fetching it, which is what
+  // the history is for, so there is nothing heavier worth keeping.
+  const uint32_t navMaxAllocBefore = ESP.getMaxAllocHeap();
+  entries.clear();
+  entries.shrink_to_fit();
+  feedNextUrl.clear();
+  feedNextUrl.shrink_to_fit();
+  feedPrevUrl.clear();
+  feedPrevUrl.shrink_to_fit();
+  LOG_INF("OPDS", "feed release: maxalloc %u -> %u (%+d), free=%u", static_cast<unsigned>(navMaxAllocBefore),
+          static_cast<unsigned>(ESP.getMaxAllocHeap()),
+          static_cast<int>(ESP.getMaxAllocHeap()) - static_cast<int>(navMaxAllocBefore),
+          static_cast<unsigned>(ESP.getFreeHeap()));
+  // The font decompressor's glyph buffers, allocated by the first list render and
+  // otherwise held for the process lifetime, sit between the TLS record buffer and
+  // the XML parser in the heap; on the X3 that was enough to run the parser out of
+  // memory a few levels deep. They are rebuilt on the next draw.
+  {
+    RenderLock lock(*this);
+    if (auto* fcm = renderer.getFontCacheManager()) {
+      const uint32_t freeBefore = ESP.getFreeHeap();
+      fcm->clearCache();
+      LOG_INF("OPDS", "font cache release: free %u -> %u, maxalloc=%u", static_cast<unsigned>(freeBefore),
+              static_cast<unsigned>(ESP.getFreeHeap()), static_cast<unsigned>(ESP.getMaxAllocHeap()));
+    }
+  }
   // Consume the auto-advance landing hint up front so a failed fetch can't
   // leave it armed for a later, unrelated navigation.
   const PendingGridSelect pendingSelect = pendingGridSelect;
@@ -920,7 +1091,7 @@ void OpdsBookBrowserActivity::fetchFeed(const std::string& path) {
   // Each attempt gets its own fresh OpdsParser -- reusing one across a failed attempt would
   // leave it permanently in its post-failure error state (clear() doesn't reset that).
   constexpr int MAX_FETCH_ATTEMPTS = 3;
-  std::unique_ptr<OpdsParser> parser;
+  std::unique_ptr<OpdsFeedParser> parser;
   bool fetchOk = false;
   bool authFailed = false;
   for (int attempt = 1; attempt <= MAX_FETCH_ATTEMPTS && !fetchOk; attempt++) {
@@ -928,9 +1099,20 @@ void OpdsBookBrowserActivity::fetchFeed(const std::string& path) {
       LOG_DBG("OPDS", "Retrying feed fetch (attempt %d/%d): %s", attempt, MAX_FETCH_ATTEMPTS, url.c_str());
       delay(500);
     }
-    parser = std::make_unique<OpdsParser>();
-    OpdsParserStream stream{*parser};
-    fetchOk = HttpDownloader::fetchUrl(url, stream, server.username, server.password);
+    parser = makeUniqueNoThrow<OpdsFeedParser>();
+    if (!parser) {
+      saveHeapGuardLog("OOM: feed parser (%u bytes)", static_cast<unsigned>(sizeof(OpdsFeedParser)));
+      break;
+    }
+    // Confirm on a book downloads it; there is no detail page, so a page's worth
+    // of descriptions (up to 500 chars each) is heap the X3 cannot spare while
+    // the TLS session is open -- it ran out mid-parse on a 12-book page.
+    parser->setCaptureDescriptions(false);
+    // OpdsFeedParser sniffs the body: Atom (OPDS 1.x) or JSON (OPDS 2.0).
+    OpdsFeedParser* const sink = parser.get();
+    fetchOk = HttpDownloader::fetchUrl(
+        url, [sink](const uint8_t* data, const size_t len) { return sink->write(data, len) == len; }, server.username,
+        server.password);
     if (!fetchOk) {
       const auto failure = HttpDownloader::getLastFailure();
       if (failure.stage == HttpDownloader::FailStage::STATUS && failure.detail == 401) {
@@ -997,7 +1179,7 @@ void OpdsBookBrowserActivity::fetchFeed(const std::string& path) {
     return;
   }
 
-  if (!*parser) {
+  if (!parser || parser->error()) {
     saveOpdsDiagnosticLog("Parse failed: " + url);
     state = BrowserState::ERROR;
     errorMessage = tr(STR_PARSE_FEED_FAILED);
@@ -1009,10 +1191,11 @@ void OpdsBookBrowserActivity::fetchFeed(const std::string& path) {
   // On the News root the advertised search is the BOOK search (/opds/search), which
   // would put a row inside News that returns books. Wrong answer to the wrong
   // question, so News does not offer it.
-  if (FouladOpdsHooks::isNewsFeed(server.url)) searchTemplate.clear();
   feedNextUrl = parser->getNextPageUrl();
   feedPrevUrl = parser->getPrevPageUrl();
-  entries = std::move(*parser).getEntries();
+  entries = parser->takeEntries();
+  LOG_INF("OPDS", "feed loaded: entries=%u maxalloc=%u free=%u", static_cast<unsigned>(entries.size()),
+          static_cast<unsigned>(ESP.getMaxAllocHeap()), static_cast<unsigned>(ESP.getFreeHeap()));
 
   // Whether the FEED was empty, captured before the synthetic rows go in. The empty
   // state has to be decided on what the server actually sent: a page carrying only a
@@ -1061,7 +1244,7 @@ void OpdsBookBrowserActivity::fetchFeed(const std::string& path) {
     // An empty feed is the normal, successful answer to "this account has no
     // subscriptions" -- not an error (EINK_NEWS_TASKS.md §2). Say what to do next
     // instead, because the thing to do is on the phone and nothing here can do it.
-    errorMessage = FouladOpdsHooks::isNewsFeed(server.url) ? tr(STR_NEWS_EMPTY) : tr(STR_NO_ENTRIES);
+    errorMessage = tr(STR_NO_ENTRIES);
   }
 
   // Crash report: a heap-corruption abort (multi_heap assert_valid_block) landed inside
@@ -1078,10 +1261,7 @@ void OpdsBookBrowserActivity::fetchFeed(const std::string& path) {
               " next=" + (feedNextUrl.empty() ? "-" : feedNextUrl) +
               " prev=" + (feedPrevUrl.empty() ? "-" : feedPrevUrl));
   } else {
-    LOG_ERR("OPDS", "Skipped FETCH diagnostic log, low heap: free=%u", static_cast<unsigned>(ESP.getFreeHeap()));
-    saveOpdsDiagnosticLog(
-        "Skipped FETCH diagnostic log, low heap: free=" + std::to_string(ESP.getFreeHeap()) + " url=" + url,
-        /*force=*/true);
+    saveHeapGuardLog("Skipped FETCH diagnostic log, url=%s", url.c_str());
   }
   requestUpdate();
 }
@@ -1091,10 +1271,7 @@ void OpdsBookBrowserActivity::navigateToEntry(const OpdsEntry& entry) {
   // (navigationHistory.push_back, both buildUrl() calls), which has no OOM-safe fallback
   // the way explicit buffers do. Declining up front beats a silent abort mid-navigation.
   if (!hasHeapForNavigation()) {
-    LOG_ERR("OPDS", "Navigation stopped early, low heap: free=%u", static_cast<unsigned>(ESP.getFreeHeap()));
-    saveOpdsDiagnosticLog(
-        "Navigation stopped early, low heap: free=" + std::to_string(ESP.getFreeHeap()) + " entry=" + entry.id,
-        /*force=*/true);
+    saveHeapGuardLog("Navigation stopped early, entry=%s", entry.id.c_str());
     state = BrowserState::ERROR;
     errorMessage = tr(STR_MEMORY_ERROR);
     requestUpdate();
@@ -1129,19 +1306,57 @@ void OpdsBookBrowserActivity::navigateBack() {
   }
 }
 
-void OpdsBookBrowserActivity::downloadBook(const OpdsEntry& book) {
+// Frees the feed working set before a transfer that needs one large contiguous
+// allocation. A book download runs with Wi-Fi necessarily UP, so the ~87KB the radio
+// holds is not reclaimable here (upstream #3343 is a separate, Home-side concern) --
+// what IS reclaimable is everything the browser accumulated while paging. Measured on
+// an X3: MaxAlloc 38,900 on a fresh connect vs 15,860 after browsing, both with the
+// radio up, so 23,040 bytes were lost to the browser's own working set. wolfSSL sizes
+// its receive buffer per TLS record and a 16KB record needs ~17,000 contiguous, which
+// is what a download at 15,860 fails on, mid-stream, with MEMORY_E.
+//
+// Deliberately NOT a Wi-Fi teardown/re-init: that adds delay and reconnection risk and
+// is not known to compact anything. Called "release", not "defragmentation" -- how much
+// contiguous memory it actually returns is the measurement, not the claim.
+uint32_t OpdsBookBrowserActivity::releaseWorkingMemoryForDownload() {
+  const uint32_t before = ESP.getMaxAllocHeap();
+  const uint32_t freeBefore = ESP.getFreeHeap();
+
+  // shrink_to_fit on each: clear() alone keeps the capacity, which is the whole point
+  // of doing this -- the bytes have to actually go back to the allocator.
+  entries.clear();
+  entries.shrink_to_fit();
+  navigationHistory.clear();
+  navigationHistory.shrink_to_fit();
+  searchTemplate.clear();
+  searchTemplate.shrink_to_fit();
+  feedNextUrl.clear();
+  feedNextUrl.shrink_to_fit();
+  feedPrevUrl.clear();
+  feedPrevUrl.shrink_to_fit();
+  errorMessage.clear();
+  errorMessage.shrink_to_fit();
+
+  const uint32_t after = ESP.getMaxAllocHeap();
+  LOG_INF("OPDS", "pre-download release: maxalloc %u -> %u (%+d), free %u -> %u", static_cast<unsigned>(before),
+          static_cast<unsigned>(after), static_cast<int>(after) - static_cast<int>(before),
+          static_cast<unsigned>(freeBefore), static_cast<unsigned>(ESP.getFreeHeap()));
+  return after;
+}
+
+void OpdsBookBrowserActivity::downloadBook(const OpdsEntry& bookRef) {
+  // Owned copy FIRST: bookRef points into `entries`, which the release below frees.
+  // One entry is the minimum the rest of this function needs (href, title, author,
+  // format, coverHref, coverPng, and the whole entry for tagFouladBookId).
+  const OpdsEntry book = bookRef;
   // Extension/folder/replace policy is Foulad eBooks catalog-specific (XTC-only
   // books, News' own folder and replace-not-accumulate rule) -- see FouladOpdsHooks.h.
-  const std::string extension = FouladOpdsHooks::acquisitionExtension(book.acquisitionType);
-  const bool isNewsFeed = FouladOpdsHooks::isNewsFeed(server.url);
-  if (isNewsFeed) Storage.mkdir(FOULAD_NEWS_DIR);
+  const char* const extension = FouladOpdsHooks::acquisitionExtension(book.format);
   const std::string filename =
-      (isNewsFeed ? std::string(FOULAD_NEWS_DIR) + "/" : std::string("/")) +
-      StringUtils::sanitizeFilename((book.author.empty() ? "" : book.author + " - ") + book.title) + extension;
+      std::string("/") + StringUtils::sanitizeFilename((book.author.empty() ? "" : book.author + " - ") + book.title) +
+      extension;
 
-  if (isNewsFeed) FouladOpdsHooks::removeExistingNewsDownload(filename);
-
-  if (!isNewsFeed && Storage.exists(filename.c_str())) {
+  if (Storage.exists(filename.c_str())) {
     // Already downloaded -- open it directly rather than downloading again.
     FouladOpdsHooks::tagFouladBookId(filename, book, server);
     pendingReaderPath = filename;
@@ -1167,9 +1382,16 @@ void OpdsBookBrowserActivity::downloadBook(const OpdsEntry& book) {
   // refresh on every single 2KB HTTP chunk, making a multi-MB book look stuck for minutes).
   constexpr size_t UNKNOWN_TOTAL_REDRAW_STEP = 32 * 1024;
 
+  releaseWorkingMemoryForDownload();
+  uint32_t minMaxAllocDuring = ESP.getMaxAllocHeap();
+
   const auto result = HttpDownloader::downloadToFile(
       downloadUrl, filename,
-      [this](const size_t downloaded, const size_t total) {
+      [this, &minMaxAllocDuring](const size_t downloaded, const size_t total) {
+        // Sampled on every callback, not only on a redraw: the point is the floor the
+        // transfer actually reaches, and the redraw throttle would hide it.
+        const uint32_t nowMaxAlloc = ESP.getMaxAllocHeap();
+        if (nowMaxAlloc < minMaxAllocDuring) minMaxAllocDuring = nowMaxAlloc;
         downloadProgress = downloaded;
         downloadTotal = total;
         if (total > 0) {
@@ -1184,6 +1406,10 @@ void OpdsBookBrowserActivity::downloadBook(const OpdsEntry& book) {
       },
       nullptr, server.username, server.password);
 
+  LOG_INF("OPDS", "download %s: bytes=%u minMaxAllocDuring=%u free=%u", result == HttpDownloader::OK ? "ok" : "FAILED",
+          static_cast<unsigned>(downloadProgress), static_cast<unsigned>(minMaxAllocDuring),
+          static_cast<unsigned>(ESP.getFreeHeap()));
+
   if (result == HttpDownloader::OK) {
     clearBookCache(filename);
     // Save the catalog cover next to the book (after clearBookCache, which wipes the
@@ -1191,16 +1417,16 @@ void OpdsBookBrowserActivity::downloadBook(const OpdsEntry& book) {
     // embedded cover art -- common for Foulad eBooks. Best-effort; a missing cover
     // just falls back to the placeholder as before. Only EPUBs have the external
     // cover fallback in generateThumbBmp(); XTC covers come from the file itself.
-    if (!book.coverUrl.empty() && FsHelpers::hasEpubExtension(filename)) {
+    if (!book.coverHref.empty() && FsHelpers::hasEpubExtension(filename)) {
       Epub epub(filename, "/.crosspoint");
       Storage.mkdir(epub.getCachePath().c_str());
       // Mirror OpdsCoverCache's own format dispatch: the catalog serves either JPEG
       // or PNG covers, and saving/decoding under the wrong assumed format silently
       // fails the later thumbnail conversion, leaving the cover blank.
-      const bool isPng = book.coverType.find("png") != std::string::npos;
-      if (HttpDownloader::downloadToFile(book.coverUrl, epub.getExternalCoverPath(isPng), nullptr, nullptr,
+      const bool isPng = book.coverPng;
+      if (HttpDownloader::downloadToFile(book.coverHref, epub.getExternalCoverPath(isPng), nullptr, nullptr,
                                          server.username, server.password) != HttpDownloader::OK) {
-        LOG_DBG("OPDS", "External cover download failed (non-fatal): %s", book.coverUrl.c_str());
+        LOG_DBG("OPDS", "External cover download failed (non-fatal): %s", book.coverHref.c_str());
       }
     }
     FouladOpdsHooks::tagFouladBookId(filename, book, server);
@@ -1208,24 +1434,29 @@ void OpdsBookBrowserActivity::downloadBook(const OpdsEntry& book) {
     activityManager.goToReader(filename);
     return;
   }
+  // The feed was released above, so the browser has nothing to draw. Reload it rather
+  // than showing an empty list behind the error; Back then returns to a real page.
   state = BrowserState::ERROR;
   errorMessage = tr(STR_DOWNLOAD_FAILED);
   requestUpdate();
+  fetchFeed(currentPath);
 }
 
 void OpdsBookBrowserActivity::launchSearch() {
-  consumeConfirm = true;
   state = BrowserState::SEARCH_INPUT;
   requestUpdate();
 
   // Opens on the Arabic panel when the interface is Arabic: this catalog is mostly
   // Arabic books, and making an Arabic reader press Mode twice before typing a title
   // is the same discoverability failure the search row itself just fixed.
-  auto keyboard = std::make_unique<KeyboardEntryActivity>(renderer, mappedInput, tr(STR_SEARCH), "", 0, InputType::Text,
-                                                          "", /*numericOnly=*/false,
-                                                          /*preferArabic=*/I18N.isRtl());
+  if (I18N.isRtl()) midad_arabic_keyboard::preferForNextEntry();
+  auto keyboard =
+      std::make_unique<KeyboardEntryActivity>(renderer, mappedInput, tr(STR_SEARCH), "", 0, InputType::Text);
   startActivityForResult(std::move(keyboard), [this](const ActivityResult& result) {
     state = BrowserState::BROWSING;
+    // Swallow only a Confirm still held from the keyboard's OK; latching it
+    // unconditionally ate the first real Confirm after returning.
+    consumeConfirm = mappedInput.isPressed(MappedInputManager::Button::Confirm);
     if (!result.isCancelled) {
       performSearch(std::get<KeyboardResult>(result.data).text);
     } else {
@@ -1268,30 +1499,6 @@ void OpdsBookBrowserActivity::performSearch(const std::string& query) {
   statusMessage = tr(STR_LOADING);
   requestUpdate(true);
   fetchFeed(url);
-}
-
-// Once per boot, not once per Library entry: declining should stick for the session
-// rather than being asked again on every visit. File-scope because the activity is
-// destroyed and rebuilt each time.
-static bool gFirmwareOfferShownThisBoot = false;
-
-void OpdsBookBrowserActivity::maybeOfferFirmwareUpdate() {
-  if (gFirmwareOfferShownThisBoot) return;
-  if (state != BrowserState::BROWSING || browsingFramesRendered == 0) return;
-  // The catalog goes up first and the offer follows. Not a memory precaution -- this
-  // costs nothing -- simply that a popup arriving before the list has painted hides
-  // the thing the user opened Library to see.
-  if (FouladDeviceTracking::pendingFirmwareUpdate().empty()) return;
-
-  // Note what this does NOT do: contact GitHub. The version was parsed out of the
-  // registerDevice() response earlier in this same connect, so raising the offer is
-  // a string comparison. The previous attempt ran OtaUpdater::checkForUpdate() here
-  // and the TLS handshake aborted the device at ~52KB free (v1.8.17-rc); the ~32KB
-  // of mbedTLS record buffers do not fit beside a loaded feed. Nothing in this
-  // function may become a network call without moving it off this path entirely.
-  gFirmwareOfferShownThisBoot = true;
-  state = BrowserState::UPDATE_PROMPT;
-  requestUpdate();
 }
 
 void OpdsBookBrowserActivity::checkAndConnectWifi() {

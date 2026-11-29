@@ -3,198 +3,44 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Midad - Fonts</title>
+    <title>Fonts - Midad</title>
     <style>
-      :root {
-        --font-color: #171717;
-        --bg: #fafafa;
-        --title-color: #171717;
-        --card-bg: #FFF;
-        --label-color: #737373;
-        --border-color: #e5e5e5;
-        --accent-color: #171717;
-        --accent-hover-color: #000000;
-        --accent-text-color: white;
-        --danger-color: #e74c3c;
-        --danger-hover: #c0392b;
-      }
-      @media (prefers-color-scheme: dark) {
-        :root {
-          --font-color: #f5f5f5;
-          --bg: #171717;
-          --title-color: #ffffff;
-          --card-bg: #262626;
-          --label-color: #a3a3a3;
-          --border-color: #404040;
-          /* Accent is the brand's near-black in light mode -- invisible against a dark
-             background, so it inverts here too, mirroring the logo-mark filter below. */
-          --accent-color: #ffffff;
-          --accent-hover-color: #d4d4d4;
-          --accent-text-color: #171717;
-          color-scheme: dark;
-        }
-        /* Mark is a solid black drop on a transparent background -- inverting it to
-           white is cheaper than embedding a second image just for dark mode. */
-        .logo-mark {
-          filter: invert(1);
-        }
-      }
-      body {
-        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto,
-          Oxygen, Ubuntu, sans-serif;
-        max-width: 800px;
-        margin: 0 auto;
-        padding: 20px;
-        background-color: var(--bg);
-        color: var(--font-color);
-      }
-      h1 {
-        color: var(--title-color);
-        border-bottom: 2px solid var(--accent-color);
-        padding-bottom: 10px;
-      }
-      .logo-mark {
-        width: 28px;
-        height: 28px;
-        vertical-align: middle;
-        margin-right: 6px;
-      }
-      h2 { color: var(--title-color); margin-top: 0; }
       h3 { margin: 0 0 8px 0; }
-      .card {
-        background: var(--card-bg);
-        border-radius: 8px;
-        padding: 20px;
-        margin: 15px 0;
-        box-shadow: 0 2px 4px rgba(0, 0, 0, 0.1);
-      }
-      .nav-links {
-        margin: 20px 0;
-        display: flex;
-        gap: 10px;
-      }
-      .nav-links a {
-        padding: 10px 20px;
-        color: var(--font-color);
-        text-decoration: none;
-        border-radius: 4px;
-      }
-      .nav-links a.active {
-        background-color: var(--accent-color);
-        color: var(--accent-text-color);
-      }
-      .nav-links a:not(.active):hover {
-        background-color: var(--accent-hover-color);
-        color: var(--accent-text-color);
-      }
-      .family {
-        border-bottom: 1px solid var(--border-color);
-        padding: 12px 0;
-        display: flex;
-        justify-content: space-between;
-        align-items: center;
-      }
-      .family:last-child { border-bottom: none; }
       .family-info { flex: 1; }
       .family-meta { color: var(--label-color); font-size: 0.9em; }
-      .btn {
-        padding: 6px 16px;
-        border: none;
-        border-radius: 4px;
-        cursor: pointer;
-        font-size: 0.9em;
-      }
-      .btn-danger {
-        background: var(--danger-color);
-        color: white;
-      }
-      .btn-danger:hover { background: var(--danger-hover); }
-      .btn-primary {
-        background: var(--accent-color);
-        color: var(--accent-text-color);
-      }
-      .btn-primary:hover { background: var(--accent-hover-color); }
-      .upload-form {
+      .font-upload-form {
         display: flex;
         gap: 10px;
         align-items: center;
         flex-wrap: wrap;
       }
-      .upload-form input[type="text"] {
-        padding: 6px 10px;
-        border: 1px solid var(--border-color);
-        border-radius: 4px;
-        background: var(--bg);
-        color: var(--font-color);
-      }
-      .upload-form input[type="file"] { flex: 1; min-width: 200px; }
-      .upload-form select {
-        padding: 6px 10px;
-        border: 1px solid var(--border-color);
-        border-radius: 4px;
-        background: var(--bg);
-        color: var(--font-color);
-      }
-      #status, #convertStatus {
-        margin-top: 10px;
-        padding: 8px;
-        border-radius: 4px;
-        display: none;
-      }
-      .status-ok { background: #d4edda; color: #155724; display: block !important; }
-      .status-err { background: #f8d7da; color: #721c24; display: block !important; }
-      .empty { color: var(--label-color); text-align: center; padding: 20px; }
+      .font-upload-form input[type="file"] { flex: 1; min-width: 200px; }
     </style>
+  <link rel="stylesheet" href="/assets/web.css" />
+  <link rel="icon" type="image/svg+xml" href="/assets/crosspoint-icon.svg" />
   </head>
-  <body>
-    <h1><img class="logo-mark" src="data:image/png;base64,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" alt="" />Midad</h1>
+  <body class="web-ui">
+    <!--#include file="shared/Header.html.inc" -->
+<main class="page-content">
 
-    <div class="nav-links">
-      <a href="/">Home</a>
-      <a href="/files">File Manager</a>
-      <a href="/settings">Settings</a>
-      <a href="/fonts" class="active">Fonts</a>
-      <a href="/dictionaries">Dictionaries</a>
-    </div>
 
     <div class="card">
       <h2>Installed Fonts</h2>
-      <div id="families"><p class="empty">Loading...</p></div>
+      <div id="families"><p class="empty-state">Loading...</p></div>
     </div>
 
     <div class="card">
       <h2>Upload Font</h2>
-      <form class="upload-form" id="uploadForm">
+      <p class="family-meta" style="margin: 0 0 12px;">Choose the folder that contains one font family. The picker selects folders, not single files.</p>
+      <form class="font-upload-form" id="uploadForm">
         <input type="file" id="fontFiles" webkitdirectory directory multiple required />
         <button type="submit" class="btn btn-primary">Upload</button>
       </form>
       <p id="pickedInfo" class="family-meta" style="margin: 8px 0 0;"></p>
-      <div id="status"></div>
     </div>
 
-    <div class="card">
-      <h2>Convert a Font</h2>
-      <p class="family-meta" style="margin: 0 0 12px;">
-        Requires the device to be connected to the internet.
-      </p>
-      <form class="upload-form" id="convertForm">
-        <input type="file" id="convertFontFile" accept=".ttf,.otf" required />
-        <input type="text" id="convertFamilyName" placeholder="Font name" required />
-        <select id="convertLanguage">
-          <option value="arabic">Arabic</option>
-          <option value="english">English</option>
-        </select>
-        <details style="margin: 8px 0;">
-          <summary class="family-meta" style="cursor: pointer;">Optional styles (Bold / Italic / Bold Italic)</summary>
-          <label class="family-meta">Bold: <input type="file" id="convertFontBold" accept=".ttf,.otf" /></label><br />
-          <label class="family-meta">Italic: <input type="file" id="convertFontItalic" accept=".ttf,.otf" /></label><br />
-          <label class="family-meta">Bold Italic: <input type="file" id="convertFontBoldItalic" accept=".ttf,.otf" /></label>
-        </details>
-        <button type="submit" class="btn btn-primary">Convert</button>
-      </form>
-      <div id="convertStatus"></div>
-    </div>
-
+    </main>
+<!--#include file="shared/Footer.html.inc" -->
   <script>
     function formatSize(bytes) {
       if (bytes >= 1048576) return (bytes / 1048576).toFixed(1) + ' MB';
@@ -202,18 +48,32 @@
       return bytes + ' B';
     }
 
+    // PSRAM boards also accept vector (.ttf/.otf) uploads; set from /api/fonts.
+    let allowVector = false;
+
+    function fontExtRe() {
+      return allowVector ? /\.(cpfont|ttf|otf)$/i : /\.cpfont$/i;
+    }
+
+    function supportedExts() {
+      return allowVector ? '.cpfont, .ttf or .otf' : '.cpfont';
+    }
+
     async function loadFonts() {
       const el = document.getElementById('families');
       try {
         const res = await fetch('/api/fonts');
+        // Non-OK replies have no families; report a failed load, not "No fonts installed".
+        if (!res.ok) throw new Error('HTTP ' + res.status);
         const data = await res.json();
+        allowVector = !!data.vectorFonts;
         // Build rows with DOM APIs and textContent so on-device family names
         // (which can contain arbitrary characters) cannot break markup or
         // execute script via innerHTML / inline onclick interpolation.
         el.replaceChildren();
         if (!data.families || data.families.length === 0) {
           const p = document.createElement('p');
-          p.className = 'empty';
+          p.className = 'empty-state';
           p.textContent = 'No fonts installed';
           el.appendChild(p);
           return;
@@ -229,9 +89,11 @@
           info.appendChild(h3);
           const meta = document.createElement('span');
           meta.className = 'family-meta';
-          const sizes = (f.sizes || []).join(', ');
+          // Vector families report size 0 (rendered at any size).
+          const sizes = (f.sizes || []).filter(s => s > 0);
+          const sizeText = sizes.length ? sizes.join(', ') + 'pt' : 'scalable';
           const filesSizes = (f.files || []).map(fi => formatSize(fi.size)).join(' + ');
-          meta.textContent = sizes + 'pt · ' + filesSizes;
+          meta.textContent = sizeText + ' · ' + filesSizes;
           info.appendChild(meta);
 
           const btn = document.createElement('button');
@@ -248,18 +110,14 @@
       } catch (e) {
         el.replaceChildren();
         const p = document.createElement('p');
-        p.className = 'empty';
+        p.className = 'empty-state';
         p.textContent = 'Failed to load font list';
         el.appendChild(p);
       }
     }
 
     async function deleteFamily(name) {
-      if (!confirm('Delete font family "' + name + '"?')) return;
-      const status = document.getElementById('status');
-      status.className = '';
-      status.style.display = 'block';
-      status.textContent = 'Deleting ' + name + '...';
+      if (!await showWebConfirm('Delete font family "' + name + '"?')) return;
       try {
         const res = await fetch('/api/fonts/delete', {
           method: 'POST',
@@ -267,23 +125,22 @@
           body: JSON.stringify({family: name})
         });
         if (res.ok) {
-          status.className = 'status-ok';
-          status.textContent = 'Deleted "' + name + '".';
+          showWebToast('Deleted "' + name + '".', false);
         } else {
-          status.className = 'status-err';
-          status.textContent = 'Failed to delete "' + name + '".';
+          showWebToast('Failed to delete "' + name + '".', true);
         }
       } catch (err) {
-        status.className = 'status-err';
-        status.textContent = 'Delete error: ' + err.message;
+        showWebToast('Delete error: ' + err.message, true);
       }
       await loadFonts();
     }
 
-    // Derive family name from a .cpfont filename: take everything before the
-    // last '-' or '_' (that separator precedes the size suffix, e.g. Bookerly_12.cpfont).
+    // Derive family name from a font filename: take everything before the
+    // last '-' or '_' (that separator precedes the size suffix for .cpfont,
+    // e.g. Bookerly_12.cpfont, or the style token for vector fonts, e.g.
+    // Bookerly-Bold.ttf).
     function familyFromFilename(name) {
-      const stem = name.replace(/\.cpfont$/i, '');
+      const stem = name.replace(/\.(cpfont|ttf|otf)$/i, '');
       const cut = Math.max(stem.lastIndexOf('-'), stem.lastIndexOf('_'));
       return cut > 0 ? stem.slice(0, cut) : stem;
     }
@@ -293,15 +150,15 @@
       return raw.replace(/[^A-Za-z0-9_-]/g, '_');
     }
 
-    function cpfontFilesOnly(fileList) {
-      return Array.from(fileList).filter(f => /\.cpfont$/i.test(f.name));
+    function supportedFontFilesOnly(fileList) {
+      return Array.from(fileList).filter(f => fontExtRe().test(f.name));
     }
 
     document.getElementById('fontFiles').addEventListener('change', function() {
       const info = document.getElementById('pickedInfo');
-      const files = cpfontFilesOnly(this.files);
+      const files = supportedFontFilesOnly(this.files);
       if (files.length === 0) {
-        info.textContent = 'No .cpfont files found in the selected folder.';
+        info.textContent = 'No ' + supportedExts() + ' files found in the selected folder.';
         return;
       }
       const family = sanitizeFamily(familyFromFilename(files[0].name));
@@ -311,12 +168,9 @@
 
     document.getElementById('uploadForm').addEventListener('submit', async function(e) {
       e.preventDefault();
-      const status = document.getElementById('status');
-      const files = cpfontFilesOnly(document.getElementById('fontFiles').files);
+      const files = supportedFontFilesOnly(document.getElementById('fontFiles').files);
       if (files.length === 0) {
-        status.className = 'status-err';
-        status.style.display = 'block';
-        status.textContent = 'No .cpfont files selected.';
+        showWebToast('No ' + supportedExts() + ' files selected.', true);
         return;
       }
 
@@ -325,19 +179,17 @@
       // for every upload, corrupting the install layout.
       const families = [...new Set(files.map(f => sanitizeFamily(familyFromFilename(f.name))))];
       if (families.length !== 1) {
-        status.className = 'status-err';
-        status.style.display = 'block';
-        status.textContent = 'Please select files from a single font family.';
+        showWebToast('Please select files from a single font family.', true);
         return;
       }
       const family = families[0];
 
-      status.className = '';
-      status.style.display = 'block';
-
       let uploaded = 0;
       for (const file of files) {
-        status.textContent = 'Uploading ' + (uploaded + 1) + '/' + files.length + ': ' + file.name;
+        // Re-shown (and its auto-hide timer reset) on every file, so the
+        // toast stays up for the whole upload rather than disappearing
+        // mid-way through a multi-file transfer.
+        showWebToast('Uploading ' + (uploaded + 1) + '/' + files.length + ': ' + file.name, false);
         const formData = new FormData();
         formData.append('family', family);
         formData.append('file', file, file.name);
@@ -345,81 +197,20 @@
           const res = await fetch('/api/fonts/upload', { method: 'POST', body: formData });
           const data = await res.json();
           if (!data.ok) {
-            status.className = 'status-err';
-            status.textContent = 'Failed on ' + file.name + ': ' + (data.error || 'unknown error');
+            showWebToast('Failed on ' + file.name + ': ' + (data.error || 'unknown error'), true);
             await loadFonts();
             return;
           }
         } catch (err) {
-          status.className = 'status-err';
-          status.textContent = 'Upload error on ' + file.name + ': ' + err.message;
+          showWebToast('Upload error on ' + file.name + ': ' + err.message, true);
           await loadFonts();
           return;
         }
         uploaded++;
       }
 
-      status.className = 'status-ok';
-      status.textContent = 'Uploaded ' + uploaded + ' file' + (uploaded === 1 ? '' : 's') +
-        ' to family "' + family + '".';
-      await loadFonts();
-    });
-
-    document.getElementById('convertForm').addEventListener('submit', async function(e) {
-      e.preventDefault();
-      const status = document.getElementById('convertStatus');
-      const fileInput = document.getElementById('convertFontFile');
-      const family = sanitizeFamily(document.getElementById('convertFamilyName').value.trim());
-      const language = document.getElementById('convertLanguage').value;
-
-      if (!fileInput.files[0] || !family) {
-        status.className = 'status-err';
-        status.style.display = 'block';
-        status.textContent = 'Pick a .ttf/.otf file and enter a font name.';
-        return;
-      }
-
-      status.className = '';
-      status.style.display = 'block';
-      status.textContent = 'Converting... this can take a couple of minutes. Keep this page open.';
-
-      // Order matters: the device reads the 'family'/'language' fields in the
-      // WebServer upload callback that fires WHILE the 'font' file part streams,
-      // so they must appear BEFORE the file in the multipart body or they read
-      // back empty (device rejects with "Invalid font file, family name, or
-      // language"). Matches the working /api/fonts/upload form above.
-      const formData = new FormData();
-      formData.append('family', family);
-      formData.append('language', language);
-      formData.append('font', fileInput.files[0], fileInput.files[0].name);
-      // Optional style files -- the device relays each to the conversion
-      // service, which packs all supplied styles into one multi-style family.
-      const styleInputs = [
-        ['font_bold', 'convertFontBold'],
-        ['font_italic', 'convertFontItalic'],
-        ['font_bolditalic', 'convertFontBoldItalic'],
-      ];
-      for (const [field, id] of styleInputs) {
-        const input = document.getElementById(id);
-        if (input && input.files[0]) formData.append(field, input.files[0], input.files[0].name);
-      }
-
-      try {
-        const res = await fetch('/api/fonts/convert', { method: 'POST', body: formData });
-        const data = await res.json();
-        if (data.ok) {
-          status.className = 'status-ok';
-          status.textContent = 'Converted and installed as "' + family + '".';
-          fileInput.value = '';
-          document.getElementById('convertFamilyName').value = '';
-        } else {
-          status.className = 'status-err';
-          status.textContent = data.error || 'Conversion failed.';
-        }
-      } catch (err) {
-        status.className = 'status-err';
-        status.textContent = 'Conversion error: ' + err.message;
-      }
+      showWebToast('Uploaded ' + uploaded + ' file' + (uploaded === 1 ? '' : 's') +
+        ' to family "' + family + '".', false);
       await loadFonts();
     });
 

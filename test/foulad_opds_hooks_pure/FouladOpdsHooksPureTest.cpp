@@ -3,23 +3,34 @@
 #include "FouladEbooksConfig.h"
 #include "FouladOpdsHooksPure.h"
 
-TEST(ExtractFouladBookId, ValidBookIdReturnsTrailingDigits) {
-  EXPECT_EQ(FouladOpdsHooks::extractFouladBookId("urn:opds-library:book:12345"), "12345");
+TEST(ExtractFouladBookId, CoreBookEntryReturnsItsUuid) {
+  EXPECT_EQ(FouladOpdsHooks::extractFouladBookId("urn:midad-core:opds:book:8540fe02-9889-5209-9a6e-af131b47bcb2"),
+            "8540fe02-9889-5209-9a6e-af131b47bcb2");
 }
 
-TEST(ExtractFouladBookId, NewsEntryIdIsRejected) {
-  // Different namespace ("urn:midad:feed:<id>") -- must NOT be parsed as a
-  // book id, or a news article silently overwrites a real book's reading
-  // position (see the function's own comment).
+TEST(ExtractFouladBookId, LibraryItemReturnsItsUuid) {
+  EXPECT_EQ(
+      FouladOpdsHooks::extractFouladBookId("urn:midad-core:opds:library-item:f3d25cba-7568-40ee-b12f-785f41c0358d"),
+      "f3d25cba-7568-40ee-b12f-785f41c0358d");
+  EXPECT_EQ(FouladOpdsHooks::extractFouladBookId("urn:midad-core:opds:library:all"), "");
+}
+
+TEST(ExtractFouladBookId, NavigationEntryIsRejected) {
+  // A feed/navigation entry must never be parsed as a book id, or its position
+  // would overwrite an unrelated book's.
+  EXPECT_EQ(FouladOpdsHooks::extractFouladBookId("urn:midad-core:opds:store:language:ar:all-books"), "");
   EXPECT_EQ(FouladOpdsHooks::extractFouladBookId("urn:midad:feed:3"), "");
 }
 
-TEST(ExtractFouladBookId, NonDigitTailIsRejected) {
-  EXPECT_EQ(FouladOpdsHooks::extractFouladBookId("urn:opds-library:book:abc"), "");
+TEST(ExtractFouladBookId, RetiredServerIdIsRejected) {
+  EXPECT_EQ(FouladOpdsHooks::extractFouladBookId("urn:opds-library:book:12345"), "");
 }
 
-TEST(ExtractFouladBookId, EmptyTailIsRejected) {
-  EXPECT_EQ(FouladOpdsHooks::extractFouladBookId("urn:opds-library:book:"), "");
+TEST(ExtractFouladBookId, MalformedUuidIsRejected) {
+  EXPECT_EQ(FouladOpdsHooks::extractFouladBookId("urn:midad-core:opds:book:"), "");
+  EXPECT_EQ(FouladOpdsHooks::extractFouladBookId("urn:midad-core:opds:book:8540fe02-9889-5209-9a6e-af131b47bcb"), "");
+  EXPECT_EQ(FouladOpdsHooks::extractFouladBookId("urn:midad-core:opds:book:8540fe02x9889-5209-9a6e-af131b47bcb2"), "");
+  EXPECT_EQ(FouladOpdsHooks::extractFouladBookId("urn:midad-core:opds:book:8540fe02-9889-5209-9a6e-af131b47bcbz"), "");
 }
 
 TEST(ExtractFouladBookId, UnrelatedPrefixIsRejected) {
@@ -29,24 +40,15 @@ TEST(ExtractFouladBookId, UnrelatedPrefixIsRejected) {
 TEST(ExtractFouladBookId, EmptyStringIsRejected) { EXPECT_EQ(FouladOpdsHooks::extractFouladBookId(""), ""); }
 
 TEST(AcquisitionExtension, XtchMapsToXtchExtension) {
-  EXPECT_EQ(FouladOpdsHooks::acquisitionExtension("application/x-xtch"), ".xtch");
+  EXPECT_STREQ(FouladOpdsHooks::acquisitionExtension(OpdsBookFormat::XTCH), ".xtch");
 }
 
 TEST(AcquisitionExtension, XtcMapsToXtcExtension) {
-  EXPECT_EQ(FouladOpdsHooks::acquisitionExtension("application/x-xtc"), ".xtc");
+  EXPECT_STREQ(FouladOpdsHooks::acquisitionExtension(OpdsBookFormat::XTC), ".xtc");
 }
 
-TEST(AcquisitionExtension, AnythingElseDefaultsToEpub) {
-  EXPECT_EQ(FouladOpdsHooks::acquisitionExtension("application/epub+zip"), ".epub");
-  EXPECT_EQ(FouladOpdsHooks::acquisitionExtension(""), ".epub");
-}
-
-TEST(IsNewsFeed, MatchesTheNewsUrlExactly) { EXPECT_TRUE(FouladOpdsHooks::isNewsFeed(FOULAD_EBOOKS_NEWS_URL)); }
-
-TEST(IsNewsFeed, DoesNotMatchTheCatalogUrl) { EXPECT_FALSE(FouladOpdsHooks::isNewsFeed(FOULAD_EBOOKS_URL)); }
-
-TEST(IsNewsFeed, DoesNotMatchAnUnrelatedServer) {
-  EXPECT_FALSE(FouladOpdsHooks::isNewsFeed("https://example.com/opds"));
+TEST(AcquisitionExtension, EpubMapsToEpubExtension) {
+  EXPECT_STREQ(FouladOpdsHooks::acquisitionExtension(OpdsBookFormat::EPUB), ".epub");
 }
 
 TEST(ShouldPollDeviceTracking, FiresWhenBrowsingFouladAndIntervalElapsed) {

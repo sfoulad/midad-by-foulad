@@ -1,19 +1,27 @@
 #include "ActivityManager.h"
 
+#include <BlePageTurner.h>
+#include <BoardConfig.h>
 #include <FontCacheManager.h>
 #include <FsHelpers.h>
 #include <HalDisplay.h>
 #include <HalGPIO.h>
 #include <HalPowerManager.h>
+#include <HeapTrace.h>
 #include <Memory.h>
+#include <VectorFontSupport.h>
+
+#include "SilentRestart.h"
 #ifndef SIMULATOR
 #include <BlePeripheralManager.h>
 #endif
 
 #include <algorithm>
 
+#include "Activity.h"
 #include "CrossPointSettings.h"
 #include "FouladEbooksConfig.h"
+#include "HapticFeedback.h"
 #include "OpdsCoverCache.h"
 #include "OpdsServerStore.h"
 #include "SettingsList.h"
@@ -22,17 +30,23 @@
 #include "apps/GymActivity.h"
 #include "boot_sleep/BootActivity.h"
 #include "boot_sleep/SleepActivity.h"
+#include "browser/FouladLogoutActivity.h"
 #include "browser/FouladQrLoginActivity.h"
 #include "browser/OpdsBookBrowserActivity.h"
+#include "components/HeaderBackTapTarget.h"
 #include "home/CrashActivity.h"
 #include "home/FileBrowserActivity.h"
 #include "home/HomeActivity.h"
 #include "home/RecentBooksActivity.h"
+#include "library/LibraryListActivity.h"
+#include "network/BluetoothActivity.h"
 #include "network/CrossPointWebServerActivity.h"
+#include "network/UsbDriveActivity.h"
+#include "plugins/PluginCatalogActivity.h"
 #include "reader/ReaderActivity.h"
+#include "reader/RemoteTurnGate.h"
 #include "settings/OpdsServerListActivity.h"
 #include "settings/SettingsActivity.h"
-#include "settings/TouchSettingsActivity.h"
 #include "util/BmpViewerActivity.h"
 #include "util/FrontlightPanelActivity.h"
 #include "util/FullScreenMessageActivity.h"
@@ -40,17 +54,35 @@
 
 static portMUX_TYPE activityManagerSpinlock = portMUX_INITIALIZER_UNLOCKED;
 
+ActivityManager::ActivityManager(GfxRenderer& renderer, MappedInputManager& mappedInput)
+    : renderer(renderer), mappedInput(mappedInput), renderingMutex(xSemaphoreCreateMutex()) {
+  assert(renderingMutex != nullptr && "Failed to create rendering mutex");
+  stackActivities.reserve(10);
+}
+
+ActivityManager::~ActivityManager() { assert(false); /* should never be called */ }
+
 void ActivityManager::begin() {
 #if defined(configNUM_CORES) && configNUM_CORES > 1
   constexpr BaseType_t renderTaskCore = 1;
 #else
   constexpr BaseType_t renderTaskCore = 0;
 #endif
+#if CROSSPOINT_VECTOR_FONTS
+  // FreeType rasterization runs on this task, and the deepest observed chain
+  // is a glyph fault DURING LAYOUT: expat + parser + line-layout frames
+  // (~3.5KB on Xtensa) with the scan converter's FT_RENDER_POOL_SIZE (4KB)
+  // stack-resident band pool on top — a measured ~8KB peak that trips the
+  // canary on an 8KB stack. Vector-font boards all have PSRAM-class RAM.
+  constexpr uint32_t renderTaskStackBytes = 16384;
+#else
+  constexpr uint32_t renderTaskStackBytes = 8192;
+#endif
   xTaskCreatePinnedToCore(&renderTaskTrampoline, "ActivityManagerRender",
-                          8192,               // Stack size
-                          this,               // Parameters
-                          1,                  // Priority
-                          &renderTaskHandle,  // Task handle
+                          renderTaskStackBytes,  // Stack size
+                          this,                  // Parameters
+                          1,                     // Priority
+                          &renderTaskHandle,     // Task handle
                           renderTaskCore  // Keep long renders/cover decodes off CPU 0's idle watchdog when available
   );
   assert(renderTaskHandle != nullptr && "Failed to create render task");
@@ -69,11 +101,12 @@ void ActivityManager::renderTaskLoop() {
     RenderLock lock;
     if (currentActivity) {
       HalPowerManager::Lock powerLock;  // Ensure we don't go into low-power mode while rendering
-      // Night mode inverts only the reading surfaces (appliesNightMode):
-      // resolving the output polarity here, per render, means menus, popups,
-      // and every other activity revert to normal automatically.
-      display.setInverted(SETTINGS.screenInverted != 0 && currentActivity->appliesNightMode());
+      // Night mode is a global output polarity applied to every activity.
+      // The sleep screen forces normal polarity itself (SleepActivity).
+      display.setInverted(SETTINGS.screenInverted != 0);
+      const uint32_t renderingVisit = screenVisit;
       currentActivity->render(std::move(lock));
+      paintedVisit.store(renderingVisit, std::memory_order_release);
     }
 
     // Same cadence/rationale as main.cpp's own main-task sample -- see StackDiagLog.h.
@@ -99,6 +132,22 @@ void ActivityManager::renderTaskLoop() {
 }
 
 void ActivityManager::loop() {
+  // Upstream gates the loop on consumeSuppressedRelease() here. This fork's
+  // MappedInputManager has no suppressed-release register -- it suppresses the
+  // post-long-press release per activity (ignoreNextConfirmRelease) instead --
+  // so there is nothing to consume. Revisit if the input layers are unified.
+
+  if (currentActivity && currentActivity->requiresExclusiveStorageLoop()) {
+    currentActivity->loop();
+    // An exclusive-storage activity must restart rather than navigate away:
+    // processing a pending action here could re-enable filesystem users while
+    // the USB host still owns the raw SD card.
+    if (requestedUpdate.exchange(false) && renderTaskHandle) {
+      xTaskNotify(renderTaskHandle, 1, eIncrement);
+    }
+    return;
+  }
+
   if (currentActivity) {
     if (!currentActivity->isHomeActivity() && mappedInput.wasHomeGesture()) {
       if (currentActivity->handleHomeGesture()) {
@@ -108,7 +157,22 @@ void ActivityManager::loop() {
       return;
     }
 
-    if (currentActivity->name != "FrontlightPanel" && mappedInput.wasLightPanelGesture()) {
+    // Tap-first control-center entry: a tap on the status-bar band of the
+    // top-level tab screens opens it, mirroring the top-edge swipe (which some
+    // panels' etched glass makes unreliable). The reader keeps its clean page
+    // (no status bar there to tap). Touch boards only, like the swipe itself.
+    bool statusBarTap = false;
+    if (mappedInput.hasTouch() && (currentActivity->name == "Home" || currentActivity->name == "FileBrowser" ||
+                                   currentActivity->name == "Settings" || currentActivity->name == "SettingsList" ||
+                                   currentActivity->name == "NetworkModeSelection")) {
+      int tx = 0;
+      int ty = 0;
+      // The header back button shares this band; its taps stay Back.
+      statusBarTap = mappedInput.wasScreenTapped(tx, ty) && ty < 44 && !HeaderBackTapTarget::contains(tx, ty);
+    }
+    if (mappedInput.hasTouch() && currentActivity->name != "FrontlightPanel" &&
+        (statusBarTap || mappedInput.wasLightPanelGesture())) {
+      haptic_feedback::touchAction();
       auto panel = makeUniqueNoThrow<FrontlightPanelActivity>(renderer, mappedInput);
       if (!panel) {
         LOG_ERR("ACT", "OOM: FrontlightPanelActivity");
@@ -123,6 +187,12 @@ void ActivityManager::loop() {
   }
 
   while (pendingAction != PendingAction::None) {
+    // The page turner's radio gives its heap back before the next screen allocates. Its teardown
+    // can span loop passes and runs outside the render lock.
+    if (pendingAction != PendingAction::ReplaceForSleep &&
+        !bleturner::beforeScreenChange(0, pendingActivity && pendingActivity->isReaderActivity())) {
+      return;
+    }
     if (pendingAction == PendingAction::Pop) {
       RenderLock lock;
 
@@ -133,6 +203,7 @@ void ActivityManager::loop() {
         continue;
       }
 
+      ++screenVisit;
       ActivityResult pendingResult = std::move(currentActivity->result);
 
       // Destroy the current activity
@@ -171,9 +242,10 @@ void ActivityManager::loop() {
 
     } else if (pendingActivity) {
       // Current activity has requested a new activity to be launched
+      const unsigned long switchStartMs = millis();
       RenderLock lock;
 
-      if (pendingAction == PendingAction::Replace) {
+      if (pendingAction == PendingAction::Replace || pendingAction == PendingAction::ReplaceForSleep) {
         // Destroy the current activity
         exitActivity(lock);
         // Clear the stack
@@ -184,15 +256,23 @@ void ActivityManager::loop() {
       } else if (pendingAction == PendingAction::Push) {
         // Move current activity to stack
         stackActivities.push_back(std::move(currentActivity));
+        // The parent's header back rect must not route taps on the pushed
+        // screen (which may draw no header of its own).
+        HeaderBackTapTarget::clear();
         LOG_DBG("ACT", "Pushed to activity stack, new size = %zu", stackActivities.size());
       }
+      ++screenVisit;
       pendingAction = PendingAction::None;
       currentActivity = std::move(pendingActivity);
 
       lock.unlock();  // onEnter may acquire its own lock
 
+      const unsigned long exitDoneMs = millis();
       prepareForActivityEnter();
+      const unsigned long prepDoneMs = millis();
       currentActivity->onEnter();
+      LOG_INF("ACT", "switch: exit %lums, prep %lums, enter %lums", exitDoneMs - switchStartMs, prepDoneMs - exitDoneMs,
+              millis() - prepDoneMs);
 
       // onEnter may request another pending action, we will handle it in the next loop iteration
       continue;
@@ -214,6 +294,9 @@ void ActivityManager::exitActivity(const RenderLock& lock) {
     currentActivity->onExit();
     currentActivity.reset();
   }
+  // The outgoing screen's header back button must not eat taps on the next
+  // screen; the next header draw re-records it.
+  HeaderBackTapTarget::clear();
 }
 
 void ActivityManager::prepareForActivityEnter() {
@@ -233,6 +316,7 @@ void ActivityManager::prepareForActivityEnter() {
 }
 
 void ActivityManager::replaceActivity(std::unique_ptr<Activity>&& newActivity) {
+  mappedInput.resetHomeButtonInput();
   // Note: no lock here, this is usually called by loop() and we may run into deadlock
   if (currentActivity) {
     // Defer launch if we're currently in an activity, to avoid deleting the current activity
@@ -253,21 +337,35 @@ void ActivityManager::goToFileTransfer() {
   replaceActivity(std::make_unique<CrossPointWebServerActivity>(renderer, mappedInput));
 }
 
-// The sole dispatch point every Settings entry funnels through. On
-// touch-capable boards this opens TouchSettingsActivity instead of
-// SettingsActivity -- the minimal integration required for the X4 Pro touch
-// UI to be reachable at all, not a new dispatch mechanism: it mirrors the
-// single-branch pattern UITheme::setTheme() already uses for its own
-// board-conditional choice, and SettingsActivity's own storage/business logic
-// is untouched (X3/X4 keep getting the byte-identical activity).
-void ActivityManager::goToSettings() {
-#if FREEINK_CAP_TOUCH
-  if (boardHasTouch()) {
-    replaceActivity(std::make_unique<TouchSettingsActivity>(renderer, mappedInput));
+void ActivityManager::goToPairing() { replaceActivity(std::make_unique<FouladQrLoginActivity>(renderer, mappedInput)); }
+
+void ActivityManager::goToBluetooth() { replaceActivity(std::make_unique<BluetoothActivity>(renderer, mappedInput)); }
+
+// One Settings activity for every board. SettingsActivity carries the category
+// landing grid itself (selectCategory/SettingsCategoryGridLayout), so touch
+// boards need no second activity and no board-conditional dispatch here. The
+// section argument (upstream's sectioned settings list) lands on that grid too.
+void ActivityManager::goToSettings(const SettingsSection /*openSection*/) {
+  replaceActivity(std::make_unique<SettingsActivity>(renderer, mappedInput));
+}
+
+void ActivityManager::goToJoinNetwork() {
+  // Post heap-defrag reboot: enter the web-server activity straight in Join
+  // Network mode (skips mode selection, does not reboot again).
+  replaceActivity(std::make_unique<CrossPointWebServerActivity>(renderer, mappedInput, /*startInJoinNetwork=*/true));
+}
+
+void ActivityManager::goToUsbDrive() {
+#if FREEINK_CAP_USB_MSC
+  auto activity = makeUniqueNoThrow<UsbDriveActivity>(renderer, mappedInput);
+  if (!activity) {
+    LOG_ERR("ACT", "OOM: USB Drive activity");
     return;
   }
+  replaceActivity(std::move(activity));
+#else
+  LOG_ERR("ACT", "USB Drive requested in a build without USB Drive capability");
 #endif
-  replaceActivity(std::make_unique<SettingsActivity>(renderer, mappedInput));
 }
 
 void ActivityManager::goToGym() { replaceActivity(std::make_unique<GymActivity>(renderer, mappedInput)); }
@@ -280,6 +378,15 @@ void ActivityManager::goToFileBrowser(std::string path) {
 
 void ActivityManager::goToRecentBooks() {
   replaceActivity(std::make_unique<RecentBooksActivity>(renderer, mappedInput));
+}
+
+void ActivityManager::goToLibrary() {
+  auto activity = makeUniqueNoThrow<LibraryListActivity>(renderer, mappedInput);
+  if (!activity) {
+    LOG_ERR("ACT", "OOM: library activity");
+    return;
+  }
+  replaceActivity(std::move(activity));
 }
 
 void ActivityManager::goToApps() { replaceActivity(std::make_unique<AppsActivity>(renderer, mappedInput)); }
@@ -317,24 +424,51 @@ void ActivityManager::goToFouladEbooks() {
   replaceActivity(std::make_unique<FouladQrLoginActivity>(renderer, mappedInput));
 }
 
-void ActivityManager::goToNews() {
-  // News is the same browser pointed at a different root, not a second browser:
-  // the feed is ordinary OPDS, so listing, downloading, the 401-to-QR path and the
-  // WiFi handling all come free. Only the empty state differs, and the activity
-  // decides that from the URL (EINK_NEWS_TASKS.md §2).
-  const auto& servers = OPDS_STORE.getServers();
-  const auto it = std::find_if(servers.begin(), servers.end(),
-                               [](const OpdsServer& server) { return server.url == FOULAD_EBOOKS_URL; });
-  if (it == servers.end()) {
-    // Not paired. The QR screen is the correct News state too, per §2 -- same
-    // credential, same pairing, so there is nothing News-specific to sign in to.
-    replaceActivity(std::make_unique<FouladQrLoginActivity>(renderer, mappedInput));
+namespace {
+// Runs when the top-level sign-out finishes. Clearing the stored credential is
+// deliberately gated on the server having confirmed removal: the device must
+// never believe it is signed out while the account still lists it.
+void onLogoutFinished(const bool removed) {
+  if (removed) {
+    auto& servers = OPDS_STORE.getServers();
+    for (size_t i = 0; i < servers.size(); i++) {
+      if (servers[i].url == FOULAD_EBOOKS_URL) {
+        OPDS_STORE.removeServer(i);
+        break;
+      }
+    }
+  }
+  // Back where the user started the sign-out from -- via a restart, because
+  // sign-out brings WiFi up and nothing after it needs the network. Navigating in
+  // place left the radio initialised for the rest of the session, and the ~30KB it
+  // holds puts Home under the 42,768 contiguous bytes its cover snapshot needs,
+  // which turns every Home repaint into a full cover re-render (1,478 ms against
+  // ~15). Same reason BluetoothActivity::onExit() restarts.
+  silentRestartToSettings();  // does not return
+}
+}  // namespace
+
+void ActivityManager::goToLogout() {
+  std::string username;
+  std::string password;
+  for (const auto& server : OPDS_STORE.getServers()) {
+    if (server.url == FOULAD_EBOOKS_URL) {
+      username = server.username;
+      password = server.password;
+      break;
+    }
+  }
+  if (username.empty() || password.empty()) {
+    // Nothing to sign out of -- the entry was already removed, or never existed.
+    goToSettings();
     return;
   }
-  OpdsServer news = *it;
-  news.url = FOULAD_EBOOKS_NEWS_URL;
-  news.name = tr(STR_NEWS);
-  replaceActivity(std::make_unique<OpdsBookBrowserActivity>(renderer, mappedInput, std::move(news)));
+  replaceActivity(std::make_unique<FouladLogoutActivity>(renderer, mappedInput, std::move(username),
+                                                         std::move(password), &onLogoutFinished));
+}
+
+void ActivityManager::goToPlugins(bool showOpds) {
+  replaceActivity(std::make_unique<PluginCatalogActivity>(renderer, mappedInput, showOpds, /*rootMode=*/true));
 }
 
 void ActivityManager::goToReader(std::string path, const bool allowFastInitialRefresh) {
@@ -343,7 +477,7 @@ void ActivityManager::goToReader(std::string path, const bool allowFastInitialRe
     return;
   }
 
-  if (FsHelpers::hasBmpExtension(path) || FsHelpers::hasPngExtension(path)) {
+  if (FsHelpers::hasImageExtension(path)) {
     auto activity = makeUniqueNoThrow<BmpViewerActivity>(renderer, mappedInput, std::move(path));
     if (!activity) {
       LOG_ERR("ACT", "OOM: bitmap viewer activity");
@@ -361,6 +495,7 @@ void ActivityManager::goToReader(std::string path, const bool allowFastInitialRe
 
 void ActivityManager::goToSleep(bool fromTimeout) {
   replaceActivity(std::make_unique<SleepActivity>(renderer, mappedInput, fromTimeout));
+  if (pendingAction == PendingAction::Replace) pendingAction = PendingAction::ReplaceForSleep;
   loop();  // Important: sleep screen must be rendered immediately, the caller will go to sleep right after this returns
 }
 
@@ -377,7 +512,9 @@ void ActivityManager::goHome(HomeMenuItem initialMenuItem, bool cleanInitialRefr
     // System), so it falls through to NONE here.
     if (activityName == "RecentBooks") {
       initialMenuItem = HomeMenuItem::RECENTS;
-    } else if (activityName == "Settings") {
+    } else if (activityName == "Library") {
+      initialMenuItem = HomeMenuItem::LIBRARY;
+    } else if (activityName == "Settings" || activityName == "SettingsList") {
       initialMenuItem = HomeMenuItem::SETTINGS_MENU;
     } else if (activityName == "FileBrowser") {
       initialMenuItem = HomeMenuItem::FILE_BROWSER;
@@ -385,11 +522,16 @@ void ActivityManager::goHome(HomeMenuItem initialMenuItem, bool cleanInitialRefr
       initialMenuItem = HomeMenuItem::FOULAD_EBOOKS;
     }
   }
+  // TEMP diagnostic: brackets construction only. HomeActivity::onEnter/render carry
+  // their own scopes, so the three appear nested in the log.
+  HEAP_TRACE_MARK("HOME.construct", "BEGIN");
   replaceActivity(std::make_unique<HomeActivity>(renderer, mappedInput, initialMenuItem, cleanInitialRefresh));
+  HEAP_TRACE_MARK("HOME.construct", "END");
 }
 void ActivityManager::goToCrashReport() { replaceActivity(std::make_unique<CrashActivity>(renderer, mappedInput)); }
 
 void ActivityManager::pushActivity(std::unique_ptr<Activity>&& activity) {
+  mappedInput.resetHomeButtonInput();
   if (pendingActivity) {
     // Should never happen in practice
     LOG_ERR("ACT", "pendingActivity while pushActivity is not expected");
@@ -400,6 +542,7 @@ void ActivityManager::pushActivity(std::unique_ptr<Activity>&& activity) {
 }
 
 void ActivityManager::popActivity() {
+  mappedInput.resetHomeButtonInput();
   if (pendingActivity) {
     // Should never happen in practice
     LOG_ERR("ACT", "pendingActivity while popActivity is not expected");
@@ -410,14 +553,65 @@ void ActivityManager::popActivity() {
 
 bool ActivityManager::preventAutoSleep() const { return currentActivity && currentActivity->preventAutoSleep(); }
 
+bool ActivityManager::requiresExclusiveStorageLoop() const {
+  return currentActivity && currentActivity->requiresExclusiveStorageLoop();
+}
+
 const char* ActivityManager::currentActivityDebugName() const {
   return currentActivity ? currentActivity->activityDebugName() : "none";
+}
+
+const char* ActivityManager::currentActivityName() const {
+  return currentActivity ? currentActivity->name.c_str() : "none";
 }
 
 bool ActivityManager::isReaderActivity() const {
   return std::any_of(stackActivities.begin(), stackActivities.end(),
                      [](const auto& activity) { return activity->isReaderActivity(); }) ||
          (currentActivity && currentActivity->isReaderActivity());
+}
+
+bool ActivityManager::isForegroundReader() const {
+  return pendingAction == PendingAction::None && currentActivity && currentActivity->isReaderActivity();
+}
+
+bool ActivityManager::isRemoteReaderContext() const {
+  return pendingAction == PendingAction::None && currentActivity && currentActivity->acceptsRemoteInput();
+}
+
+bool ActivityManager::remoteClick(const RemoteButton button) {
+  if (!isRemoteReaderContext() || RenderLock::peek() || requestedUpdate.load()) return false;
+  return mappedInput.injectRemoteClick(button);
+}
+
+bool ActivityManager::isForegroundHomeShown() const {
+  return pendingAction == PendingAction::None && currentActivity && currentActivity->name == "Home" &&
+         paintedVisit.load(std::memory_order_acquire) == screenVisit;
+}
+
+bool ActivityManager::remoteShortcut(const bool readerMenu) {
+  if (!isForegroundReader()) return false;
+  auto* reader = static_cast<ReaderActivity*>(currentActivity.get());
+  if (!remoteTurnAccepted(reader->pageRendered.load(std::memory_order_acquire), RenderLock::peek(),
+                          reader->inputOverPage())) {
+    return false;
+  }
+  return reader->remoteShortcut(readerMenu);
+}
+
+bool ActivityManager::remoteTurn(const bool forward, const bool chapter) {
+  if (!isRemoteReaderContext() || mappedInput.hasRemoteClick()) return false;
+  auto* reader = isForegroundReader() ? static_cast<ReaderActivity*>(currentActivity.get()) : nullptr;
+  if (!reader || reader->inputOverPage()) {
+    return !chapter && remoteClick(forward ? RemoteButton::Next : RemoteButton::Previous);
+  }
+  if (!remoteTurnAccepted(reader->pageRendered.load(std::memory_order_acquire), RenderLock::peek(),
+                          reader->inputOverPage())) {
+    return false;
+  }
+  const bool turned = chapter ? reader->skipPages(forward ? 1 : -1) : reader->pageTurn(forward);
+  if (turned) requestUpdate();
+  return turned;
 }
 
 bool ActivityManager::handleForcedRefresh() { return currentActivity && currentActivity->handleForcedRefresh(); }
@@ -440,6 +634,12 @@ uint8_t ActivityManager::sampleButtonLevel() const {
   if (mappedInput.isPressed(MappedInputManager::Button::Back)) level |= WAIT_BIT_BACK;
   if (mappedInput.isPressed(MappedInputManager::Button::Confirm)) level |= WAIT_BIT_CONFIRM;
   return level;
+}
+
+void ActivityManager::prepareForSleep() {
+  RenderLock lock;
+  for (const auto& activity : stackActivities) activity->prepareForSleep();
+  if (currentActivity) currentActivity->prepareForSleep();
 }
 
 void ActivityManager::requestUpdate(bool immediate) {
@@ -564,15 +764,12 @@ void ActivityManager::requestUpdateAndWait() {
 
 // RenderLock
 
-RenderLock::RenderLock() {
-  xSemaphoreTake(activityManager.renderingMutex, portMAX_DELAY);
-  isLocked = true;
+RenderLock::RenderLock(Mode mode) {
+  isLocked = xSemaphoreTake(activityManager.renderingMutex, mode == Mode::Try ? 0 : portMAX_DELAY) == pdTRUE;
+  assert((mode == Mode::Try || isLocked) && "Blocking render lock acquisition failed");
 }
 
-RenderLock::RenderLock([[maybe_unused]] Activity&) {
-  xSemaphoreTake(activityManager.renderingMutex, portMAX_DELAY);
-  isLocked = true;
-}
+RenderLock::RenderLock(Activity&) : RenderLock(Mode::Blocking) {}
 
 RenderLock::~RenderLock() {
   if (isLocked) {

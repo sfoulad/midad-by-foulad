@@ -25,12 +25,17 @@ class DictionaryDefinitionActivity final : public Activity {
         marginLeft(marginLeft),
         marginTop(marginTop),
         renderPageBackground(renderPageBackground) {}
+  // Plain text viewer with no reader page underneath, for callers that only need
+  // to show a block of text (clipping details, plugin READMEs, publication
+  // details). htmlDefinition converts the text to plain text first.
+  DictionaryDefinitionActivity(GfxRenderer& renderer, MappedInputManager& mappedInput, std::string headword,
+                               std::string definition, bool htmlDefinition = false);
 
   void onEnter() override;
   void onExit() override;
   void loop() override;
   void render(RenderLock&&) override;
-  bool isReaderActivity() const override { return true; }
+  bool isReaderActivity() const override { return !textOnly; }
 
  private:
   std::shared_ptr<Page> page;
@@ -42,6 +47,7 @@ class DictionaryDefinitionActivity final : public Activity {
   int marginLeft = 0;
   int marginTop = 0;
   bool renderPageBackground = true;
+  bool textOnly = false;
   std::vector<std::string> wrappedLines;
   int currentPage = 0;
   int linesPerPage = 1;

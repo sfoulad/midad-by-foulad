@@ -3,41 +3,56 @@
 #include "FouladOpdsHooksPure.h"
 
 #include <cctype>
+#include <cstring>
 
 #include "FouladEbooksConfig.h"
 
 namespace FouladOpdsHooks {
 
 std::string extractFouladBookId(const std::string& entryId) {
-  // The prefix is checked, not just the trailing digits. News entries are
-  // "urn:midad:feed:<id>" in a DIFFERENT namespace, and a bare trailing-digit
-  // parse turns feed 3 into book 3 -- which is not a missing id, it is somebody
-  // else's book. That id is sent to /opds/reading-position and /opds/reading-stats,
-  // so the failure mode is a news article silently overwriting the saved position
-  // of an unrelated real book. Anything that is not a book entry returns "".
-  static constexpr char kBookPrefix[] = "urn:opds-library:book:";
-  static constexpr size_t kBookPrefixLen = sizeof(kBookPrefix) - 1;
-  if (entryId.compare(0, kBookPrefixLen, kBookPrefix) != 0) return "";
+  // Core book entries carry a uuid: "urn:midad-core:opds:book:<uuid>" in the
+  // Store and "urn:midad-core:opds:library-item:<uuid>" in My Library. Either
+  // uuid is the {ref} Core's resume-position endpoint takes. The prefix is
+  // checked, not just the shape of the tail: a navigation or feed entry must
+  // never be mistaken for a book, or its position would overwrite an unrelated
+  // book's. Anything else returns "".
+  static constexpr const char* kBookPrefixes[] = {"urn:midad-core:opds:book:", "urn:midad-core:opds:library-item:"};
+  static constexpr size_t kUuidLen = 36;
+  size_t prefixLen = 0;
+  for (const char* prefix : kBookPrefixes) {
+    const size_t len = strlen(prefix);
+    if (entryId.compare(0, len, prefix) == 0) {
+      prefixLen = len;
+      break;
+    }
+  }
+  if (prefixLen == 0) return "";
 
-  const std::string tail = entryId.substr(kBookPrefixLen);
-  if (tail.empty()) return "";
-  for (const char c : tail) {
-    if (!isdigit(static_cast<unsigned char>(c))) return "";
+  const std::string tail = entryId.substr(prefixLen);
+  if (tail.size() != kUuidLen) return "";
+  for (size_t i = 0; i < tail.size(); ++i) {
+    const char c = tail[i];
+    const bool dash = i == 8 || i == 13 || i == 18 || i == 23;
+    if (dash ? c != '-' : !isxdigit(static_cast<unsigned char>(c))) return "";
   }
   return tail;
 }
 
-std::string acquisitionExtension(const std::string& acquisitionType) {
-  // foulad-ebooks derives this MIME type from the stored file's own
-  // extension, so mirror it back exactly (.xtch vs .xtc) rather than
-  // assuming one -- both are recognized identically for local file-type
-  // detection (FsHelpers::hasXtcExtension), so either is safe to save as.
-  if (acquisitionType == "application/x-xtch") return ".xtch";
-  if (acquisitionType == "application/x-xtc") return ".xtc";
+const char* acquisitionExtension(const OpdsBookFormat format) {
+  // The catalog derives the MIME type from the stored file's own extension, so
+  // mirror it back exactly (.xtch vs .xtc) rather than assuming one -- both are
+  // recognized identically for local file-type detection
+  // (FsHelpers::hasXtcExtension), so either is safe to save as.
+  switch (format) {
+    case OpdsBookFormat::XTCH:
+      return ".xtch";
+    case OpdsBookFormat::XTC:
+      return ".xtc";
+    case OpdsBookFormat::EPUB:
+      break;
+  }
   return ".epub";
 }
-
-bool isNewsFeed(const std::string& serverUrl) { return serverUrl == FOULAD_EBOOKS_NEWS_URL; }
 
 bool shouldPollDeviceTracking(const bool isBrowsing, const bool isFouladServer, const bool wifiConnected,
                               const unsigned long nowMs, const unsigned long lastCheckMs,

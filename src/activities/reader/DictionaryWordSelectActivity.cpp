@@ -54,10 +54,10 @@ void DictionaryWordSelectActivity::extractWords() {
   prepareReaderFontMetrics();
 
   for (const auto& element : page->elements) {
-    if (!element || element->getTag() != TAG_PageLine) continue;
-    const auto& line = static_cast<const PageLine&>(*element);
-    const auto& block = line.getBlock();
-    if (!block) continue;
+    if (element->getTag() != TAG_PageLine) continue;
+    const auto* line = static_cast<const PageLine*>(element.get());
+    const auto* block = line->getBlock();
+    if (!block || !block->valid()) continue;
 
     // Foulad fork: TextBlock exposes a compact accessor API (wordCount/
     // wordText/wordXpos) instead of vcodex's vector getters. wordText() is the
@@ -67,8 +67,8 @@ void DictionaryWordSelectActivity::extractWords() {
       const std::string wordStr = block->wordText(i);
       const std::string cleaned = DictionaryStore::cleanWord(wordStr);
       if (cleaned.empty()) continue;
-      const int16_t x = static_cast<int16_t>(line.xPos + block->wordXpos(i) + marginLeft);
-      const int16_t y = static_cast<int16_t>(line.yPos + marginTop);
+      const int16_t x = static_cast<int16_t>(line->xPos + block->wordXpos(i) + marginLeft);
+      const int16_t y = static_cast<int16_t>(line->yPos + marginTop);
       const uint16_t kashida = block->kashidaExtraPx(i);
       const int16_t width = static_cast<int16_t>(std::max(1, measureWordWidth(wordStr.c_str()) + kashida));
       words.push_back(WordInfo{wordStr, cleaned, x, y, width, 0, -1, -1, kashida});
@@ -373,6 +373,10 @@ void DictionaryWordSelectActivity::lookupSelectedWord() {
   const int wordIndex = rows[currentRow].wordIndices[currentWordInRow];
   const std::string query = words[wordIndex].lookupText.empty() ? DictionaryStore::cleanWord(words[wordIndex].text)
                                                                 : words[wordIndex].lookupText;
+  lookupQuery(query);
+}
+
+void DictionaryWordSelectActivity::lookupQuery(const std::string& query) {
   freeSelectionRegionCache();
   if (auto* fcm = renderer.getFontCacheManager()) {
     fcm->clearCache();
@@ -461,6 +465,12 @@ void DictionaryWordSelectActivity::lookupSelectedWord() {
 }
 
 void DictionaryWordSelectActivity::loop() {
+  if (!presetQuery.empty()) {
+    std::string query;
+    query.swap(presetQuery);  // one shot: a failed lookup leaves the picker usable
+    lookupQuery(DictionaryStore::cleanWord(query));
+    return;
+  }
   if (mappedInput.wasReleased(MappedInputManager::Button::Back)) {
     ActivityResult result;
     result.isCancelled = true;

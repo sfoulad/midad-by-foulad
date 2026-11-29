@@ -1,13 +1,14 @@
 #pragma once
 
 #include <functional>
-#include <vector>
+#include <initializer_list>
 
 #include "MappedInputManager.h"
 
 class ButtonNavigator final {
   using Callback = std::function<void()>;
-  using Buttons = std::vector<MappedInputManager::Button>;
+  // Borrowed lists are consumed synchronously and never retained.
+  using Buttons = std::initializer_list<MappedInputManager::Button>;
 
   const uint16_t continuousStartMs;
   const uint16_t continuousIntervalMs;
@@ -26,9 +27,9 @@ class ButtonNavigator final {
   void onPrevious(const Callback& callback);
   void onPressAndContinuous(const Buttons& buttons, const Callback& callback);
 
-  void onNextPress(const Callback& callback);
-  void onPreviousPress(const Callback& callback);
-  void onPress(const Buttons& buttons, const Callback& callback);
+  static void onNextPress(const Callback& callback);
+  static void onPreviousPress(const Callback& callback);
+  static void onPress(const Buttons& buttons, const Callback& callback);
 
   void onNextRelease(const Callback& callback);
   void onPreviousRelease(const Callback& callback);
@@ -45,8 +46,8 @@ class ButtonNavigator final {
   // that must skip NavNext/NavPrevious's RTL horizontal flip).
   void onScrollNext(const Callback& callback);
   void onScrollPrevious(const Callback& callback);
-  void onScrollNextPress(const Callback& callback);
-  void onScrollPreviousPress(const Callback& callback);
+  static void onScrollNextPress(const Callback& callback);
+  static void onScrollPreviousPress(const Callback& callback);
   void onScrollNextRelease(const Callback& callback);
   void onScrollPreviousRelease(const Callback& callback);
   void onScrollNextContinuous(const Callback& callback);
@@ -60,8 +61,20 @@ class ButtonNavigator final {
 
   // Navigation uses the logical NavNext / NavPrevious buttons; MappedInputManager::mapButton resolves
   // them to physical buttons and applies any orientation-based direction swap, so this stays settings-free.
-  [[nodiscard]] static Buttons getNextButtons() { return {MappedInputManager::Button::NavNext}; }
-  [[nodiscard]] static Buttons getPreviousButtons() { return {MappedInputManager::Button::NavPrevious}; }
-  [[nodiscard]] static Buttons getScrollNextButtons() { return {MappedInputManager::Button::ScrollNext}; }
-  [[nodiscard]] static Buttons getScrollPreviousButtons() { return {MappedInputManager::Button::ScrollPrevious}; }
+  [[nodiscard]] static Buttons getNextButtons() {
+    static constexpr Buttons buttons = {MappedInputManager::Button::NavNext};
+    return buttons;
+  }
+  [[nodiscard]] static Buttons getPreviousButtons() {
+    static constexpr Buttons buttons = {MappedInputManager::Button::NavPrevious};
+    return buttons;
+  }
+  [[nodiscard]] static Buttons getScrollNextButtons() {
+    static constexpr Buttons buttons = {MappedInputManager::Button::ScrollNext};
+    return buttons;
+  }
+  [[nodiscard]] static Buttons getScrollPreviousButtons() {
+    static constexpr Buttons buttons = {MappedInputManager::Button::ScrollPrevious};
+    return buttons;
+  }
 };
